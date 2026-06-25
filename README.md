@@ -2,31 +2,38 @@
 
 # GPX Appender — QField Plugin
 
-A [QField](https://qfield.org) plugin for importing GPX files into existing project layers and exporting layers back to GPX.
+A [QField](https://qfield.org) plugin for importing GPX, KML and GeoJSON files into existing project layers and exporting layers back to GPX, KML or GeoJSON.
 
 ---
 
 ## Features
 
 ### Import
-- **Recursive project folder scan** — all `.gpx` files in the project home and every sub-folder are listed in a dropdown automatically when the dialog opens
+- **Multiple formats, auto-detected** — GPX (`.gpx`), KML (`.kml`) and GeoJSON (`.geojson`/`.json`) are all supported; the format is detected automatically from the file extension (or from the content, for pasted/typed text) — no extra step required
+- **Recursive project folder scan** — all `.gpx`, `.kml` and `.geojson`/`.json` files in the project home and every sub-folder are listed in a dropdown automatically when the dialog opens
 - **Browse** (Windows/desktop) — standard file picker as an alternative
-- **Paste from clipboard** — paste raw GPX XML directly
-- **Smart layer filtering** — only layers matching the GPX content type are offered:
-  - Waypoints (`<wpt>`) → point layers
-  - Tracks (`<trkseg>`) and routes (`<rte>`) → line layers
+- **Paste from clipboard** — paste raw GPX/KML XML or GeoJSON text directly
+- **Smart layer filtering** — only layers matching the file's content type are offered:
+  - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → point layers
+  - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → line layers
   - Attempting a mismatched import shows a clear message rather than silently creating wrong data
-- **Field mapping** — choose which GPX tag populates each layer field; auto-matched by name, fully editable per import. Special sources **filename** and **foldername** let you stamp the GPX file name or its parent folder into any field
-- **Elevation (Z)** — preserved from `<ele>` into Z-geometry layers; M (measure) values are correctly identified and not misread as elevation
+- **Field mapping** — choose which source field populates each layer field; auto-matched by name, fully editable per import. The list of sources depends on the loaded format:
+  - GPX — the fixed tag set below
+  - KML — `name`, `description`, plus any `<ExtendedData><Data name="...">` attribute names found in the file
+  - GeoJSON — every key found across all features' `properties`
+  - All formats also offer **filename** and **foldername** to stamp the source file name or its parent folder into any field
+- **Elevation (Z)** — preserved from GPX `<ele>`, KML `<coordinates>` (3rd value) or GeoJSON 3-element coordinates into Z-geometry layers; M (measure) values are correctly identified and not misread as elevation
 - **CRS reprojection** — all coordinates are reprojected from WGS 84 to the destination layer CRS
 
 ### Export
+- **Choice of file type** — export to GPX, KML or GeoJSON via a "File type" selector
 - **Feature checklist** — choose which features to export; tick All or None at once
 - **Label field** — pick which layer field is used as the checklist label
-- **Saves to project GPX folder** — type a filename and the file is written to `<project>/GPX/<name>.gpx`; a project-root fallback is tried automatically if the GPX sub-folder does not exist
+- **Saves to project folder** — type a filename and the file is written to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen format; a project-root fallback is tried automatically if the format-specific sub-folder does not exist
 - **Optional specific location** — a file picker lets you save anywhere (note: locations outside the project folder may not be accessible on all devices)
-- **Elevation (Z)** — written as `<ele>` for both waypoints and track points
-- **XML-safe output** — attribute values containing `< > & "` are properly escaped
+- **Elevation (Z)** — written as `<ele>` (GPX), the 3rd coordinate value (KML/GeoJSON) for both points and lines
+- **Full attribute export** — KML writes every non-empty field as `<ExtendedData><Data>`; GeoJSON writes the full attribute table to `properties`
+- **XML/JSON-safe output** — attribute values containing `< > & "` (XML) are properly escaped, and GeoJSON is emitted via `JSON.stringify`
 
 ---
 
@@ -45,24 +52,23 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 | Tab | Purpose |
 |---|---|
 | **File** | Pick a file from the project folder dropdown, browse for one, or paste from clipboard |
-| **Content** | View / edit the raw GPX XML; scroll to check what was loaded |
-| **Field Map** | Assign a GPX source to each layer field; auto-populated from field names |
+| **Content** | View / edit the raw file content (GPX/KML XML or GeoJSON text); scroll to check what was loaded |
+| **Field Map** | Assign a source field to each layer field; auto-populated from field names |
 
 1. Select the **Destination layer**
-2. On the **File** tab, choose a GPX file from the dropdown (refreshed automatically on open) or browse/paste
+2. On the **File** tab, choose a GPX/KML/GeoJSON file from the dropdown (refreshed automatically on open) or browse/paste — the format is detected automatically
 3. Review the **Field Map** tab and adjust any mappings
 4. Tap **Import** (available on every tab)
 
-#### GPX type → layer type rules
+#### File content → layer type rules
 
-| GPX contains | Use layer type | Notes |
+| File contains | Use layer type | Notes |
 |---|---|---|
-| `<wpt>` waypoints | Point | Each waypoint → one point feature |
-| `<trk>` tracks | Line | Each track segment → one line feature |
-| `<rte>` routes | Line | Each route → one line feature |
-| Tracks + waypoints | Line | Waypoints are skipped (noted in status) |
-| Tracks into point layer | — | Blocked — would create one point per vertex |
-| Waypoints into line layer | — | Blocked — no geometry to build a line |
+| Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) | Point | Each point → one point feature |
+| Lines (GPX `<trk>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) | Line | Each track/route/linestring → one line feature |
+| Lines + points | Line | Points are skipped (noted in status) |
+| Lines into point layer | — | Blocked — would create one point per vertex |
+| Points into line layer | — | Blocked — no geometry to build a line |
 
 ### Export
 
@@ -71,13 +77,18 @@ Tap **Export** at the top of the dialog.
 1. Pick the **Layer to export**
 2. Choose the **Label field** for the feature checklist (or leave on `(auto)`)
 3. Tick the features to include; use **All** / **None** to select quickly
-4. Enter a **File name** — saved to `<project>/GPX/<name>.gpx`
-5. Optionally tap **Choose…** to save to a specific location
-6. Tap **Export**
+4. Choose the **File type** — GPX, KML or GeoJSON
+5. Enter a **File name** — saved to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen type
+6. Optionally tap **Choose…** to save to a specific location
+7. Tap **Export**
 
 ---
 
 ## Field mapping sources
+
+The available sources depend on the format of the loaded file.
+
+### GPX
 
 | Source | Description |
 |---|---|
@@ -95,8 +106,28 @@ Tap **Export** at the top of the dialog.
 | `speed` | `<speed>` |
 | `course` | `<course>` |
 | `magvar` | `<magvar>` magnetic variation |
-| `filename` | Name of the GPX file (without extension) |
-| `foldername` | Name of the folder containing the GPX file |
+| `filename` | Name of the file (without extension) |
+| `foldername` | Name of the folder containing the file |
+
+### KML
+
+| Source | Description |
+|---|---|
+| `(ignore)` | Field is left blank |
+| `name` | `<name>` tag |
+| `description` | `<description>` tag |
+| *(per-file)* | One source per `<ExtendedData><Data name="...">` attribute found in the file |
+| `filename` | Name of the file (without extension) |
+| `foldername` | Name of the folder containing the file |
+
+### GeoJSON
+
+| Source | Description |
+|---|---|
+| `(ignore)` | Field is left blank |
+| *(per-file)* | One source per key found across all features' `properties` |
+| `filename` | Name of the file (without extension) |
+| `foldername` | Name of the folder containing the file |
 
 ---
 
@@ -109,8 +140,9 @@ Tap **Export** at the top of the dialog.
 
 ## Known limitations
 
-- Multi-polygon and polygon layers are not supported (GPX has no area geometry)
-- M (measure) values cannot be represented in GPX and are discarded on export
+- Polygon layers are not supported by any of the export formats (GPX has no area geometry; KML/GeoJSON polygon export is not implemented)
+- M (measure) values cannot be represented in GPX, KML or GeoJSON and are discarded on export
+- GeoJSON `MultiPoint`/`MultiLineString` geometries are read on import (each part becomes a separate feature), but export always writes single `Point`/`LineString` geometries
 - Saving to locations outside the project folder may not work on Android due to file-system sandboxing
 
 ---
