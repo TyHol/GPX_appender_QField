@@ -11,18 +11,18 @@ A [QField](https://qfield.org) plugin for importing GPX, KML and GeoJSON files i
 ### Import
 - **Multiple formats, auto-detected** — GPX (`.gpx`), KML (`.kml`) and GeoJSON (`.geojson`/`.json`) are all supported; the format is detected automatically from the file extension (or from the content, for pasted/typed text) — no extra step required
 - **Recursive project folder scan** — all `.gpx`, `.kml` and `.geojson`/`.json` files in the project home and every sub-folder are listed in a dropdown automatically when the dialog opens
-- **Browse** (Windows/desktop) — standard file picker as an alternative
+- **Browse…** — opens the system file picker, so files can come from anywhere on the device (on Android: Downloads, SD card, Google Drive and other providers). QField only lets plugins read files inside the project folder, so the picked file is copied into a hidden `.gpx_appender_tmp` folder in the project, read, and then deleted. Files with an unexpected extension (e.g. `track.xml`) are recognised from their content
 - **Paste from clipboard** — paste raw GPX/KML XML or GeoJSON text directly
-- **Smart layer filtering** — only layers matching the file's content type are offered:
-  - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → point layers
-  - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → line layers
-  - Attempting a mismatched import shows a clear message rather than silently creating wrong data
-- **Field mapping** — choose which source field populates each layer field; auto-matched by name, fully editable per import. The list of sources depends on the loaded format:
+- **Separate point and line destinations** — a file with both waypoints and tracks imports in one go: pick a layer under **Points →** and another under **Lines →**, or "(don't import)" to skip that kind. Only editable layers of the matching type are offered, and only the rows for what the file contains are shown:
+  - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → the point destination; GPX track/route vertices are never turned into points
+  - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → the line destination
+- **Field mapping** — choose which source field populates each layer field, with a separate mapping for each destination; auto-matched by name, fully editable per import. The list of sources depends on the loaded format:
   - GPX — the fixed tag set below
   - KML — `name`, `description`, plus any `<ExtendedData><Data name="...">` attribute names found in the file
   - GeoJSON — every key found across all features' `properties`
-  - All formats also offer **filename** and **foldername** to stamp the source file name or its parent folder into any field
-- **Elevation (Z)** — preserved from GPX `<ele>`, KML `<coordinates>` (3rd value) or GeoJSON 3-element coordinates into Z-geometry layers; M (measure) values are correctly identified and not misread as elevation
+  - All formats also offer **filename** and **foldername** to stamp the source file name or its parent folder into any field (foldername is left blank for files picked with **Browse…**, because the system picker doesn't reveal the original folder)
+- **Elevation (Z)** — preserved from GPX `<ele>`, KML `<coordinates>` (3rd value) or GeoJSON 3-element coordinates into Z-geometry layers, and dropped automatically for 2D layers (which would otherwise reject the features); M (measure) values are correctly identified and not misread as elevation
+- **Accurate results** — features a layer refuses to save (e.g. a required NOT NULL field with no value) are counted and reported separately rather than shown as imported
 - **CRS reprojection** — all coordinates are reprojected from WGS 84 to the destination layer CRS
 
 ### Export
@@ -53,22 +53,20 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 |---|---|
 | **File** | Pick a file from the project folder dropdown, browse for one, or paste from clipboard |
 | **Content** | View / edit the raw file content (GPX/KML XML or GeoJSON text); scroll to check what was loaded |
-| **Field Map** | Assign a source field to each layer field; auto-populated from field names |
+| **Field Map** | Assign a source field to each field of the point and line destination layers (one section per destination); auto-populated from field names |
 
-1. Select the **Destination layer**
-2. On the **File** tab, choose a GPX/KML/GeoJSON file from the dropdown (refreshed automatically on open) or browse/paste — the format is detected automatically
-3. Review the **Field Map** tab and adjust any mappings
-4. Tap **Import** (available on every tab)
+1. On the **File** tab, choose a GPX/KML/GeoJSON file from the dropdown (refreshed automatically on open) or browse/paste — the format is detected automatically
+2. Under **Destination layers**, pick a layer for **Points →** and/or **Lines →** — only the kinds the file contains are shown; choose "(don't import)" to skip one
+3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
+4. Tap **Import** (available on every tab) — the status shows how many points and lines went into each layer
 
-#### File content → layer type rules
+#### File content → destination rules
 
-| File contains | Use layer type | Notes |
+| File contains | Imported into | Notes |
 |---|---|---|
-| Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) | Point | Each point → one point feature |
-| Lines (GPX `<trk>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) | Line | Each track/route/linestring → one line feature |
-| Lines + points | Line | Points are skipped (noted in status) |
-| Lines into point layer | — | Blocked — would create one point per vertex |
-| Points into line layer | — | Blocked — no geometry to build a line |
+| Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) | **Points →** layer | Each point → one point feature |
+| Lines (GPX `<trk>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) | **Lines →** layer | Each track segment/route/linestring → one line feature, carrying the track's or route's own name, description etc. |
+| Points + lines | Both | One Import fills both layers; set either destination to "(don't import)" to skip it |
 
 ### Export
 
@@ -108,6 +106,8 @@ The available sources depend on the format of the loaded file.
 | `magvar` | `<magvar>` magnetic variation |
 | `filename` | Name of the file (without extension) |
 | `foldername` | Name of the folder containing the file |
+
+For the **line** destination, the GPX sources are the track's or route's own `name`, `desc`, `cmt` and `type`, plus `time` (the time of its first point), along with `filename` and `foldername`.
 
 ### KML
 

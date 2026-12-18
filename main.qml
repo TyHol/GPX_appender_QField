@@ -19,6 +19,7 @@ Item {
     // ── Loaded GPX file info (set in readAndLoadGpxFile; used in field mapping)
     property string _importedFileName:   ""   // filename without extension
     property string _importedFolderName: ""   // parent folder name
+    property int    _importFailedCount:  0    // features the layer refused to save in the last import
 
     // ── Recursive GPX scan state ──────────────────────────────────────────────
     property var    _gpxScanQueue:       []   // dirs still to scan: [{path, label}, …]
@@ -26,20 +27,33 @@ Item {
     property string _gpxCurrentDirLabel: ""   // label prefix for current subdir scan
     property int    _gpxScanVersion:     0    // incremented on each refreshGpxFolder()
 
-    // Field names of the currently selected import layer (for mapping UI)
-    property var layerFieldNames: []
+    // Field names of the chosen point / line destination layers (for mapping)
+    property var pointFieldNames: []
+    property var lineFieldNames:  []
+
+    // What the loaded file contains — decides which destination rows show
+    property bool _fileHasPoints: false
+    property bool _fileHasLines:  false
+    readonly property bool _contentLoaded: gpxTextArea.text.trim() !== ""
+    // Import is possible when at least one kind in the file has a layer chosen
+    // (index 0 of each destination dropdown is "(don't import)").
+    readonly property bool _canImport: _contentLoaded
+        && ((_fileHasPoints && pointLayerSelector.currentIndex > 0)
+            || (_fileHasLines && lineLayerSelector.currentIndex > 0))
 
     // ── Multi-format import/export support ───────────────────────────────────
     // _importedFormat: "gpx" | "kml" | "geojson" — detected from the loaded
     // file's extension (or content, for pasted text) and used to pick the
     // right parser / field-mapping source list.
     property string _importedFormat:      "gpx"
-    property var    _fieldMappingSources: ["(ignore)"]  // sources offered in the Field Map tab
+    property var    _pointMappingSources: ["(ignore)"]  // sources offered for the point destination
+    property var    _lineMappingSources:  ["(ignore)"]  // sources offered for the line destination
 
-    // ── Device file picker (Browse device storage…) ──────────────────────────
-    // Holds the in-flight ResourceSource while platformUtilities.getFile() is
+    // ── Device file picker (Browse…) ─────────────────────────────────────────
+    // Holds the in-flight resource source while platformUtilities.getFile() is
     // waiting for the user to pick a file via the OS file picker / SAF.
-    property ResourceSource _gpxResourceSource: null
+    // Typed as var so the plugin still loads if QField renames the QML type.
+    property var _gpxResourceSource: null
 
     // ── Last successful export (for "Export to folder…" / "Send…") ───────────
     property string _lastExportedPath: ""
@@ -50,27 +64,35 @@ Item {
         iface.addItemToPluginsToolbar(gpxButton)
     }
 
-    // React to a file picked via platformUtilities.getFile() (Browse device
-    // storage). The picked file is copied by QField into
-    // <project>/tmp/<relativePath>; we then load it like any other GPX file.
+    // React to a file picked via platformUtilities.getFile() (Browse…).
+    // QField copies the picked file into _pickerTempDir() and reports its path
+    // relative to that folder; we read it from there, then delete the copy.
     Connections {
         target: _gpxResourceSource
         function onResourceReceived(path) {
             if (path) {
-                readAndLoadGpxFile(qgisProject.homePath + "/tmp/" + path)
+                var isAbsolute = path.charAt(0) === "/" || /^[a-zA-Z]:/.test(path)
+                readAndLoadGpxFile(isAbsolute ? path : _pickerTempDir() + path, true)
             } else {
                 statusLabel.text = qsTr("No file selected.")
             }
         }
     }
 
-    // Open the OS-native file picker (SAF on Android, native dialog on
-    // desktop) so the user can pick a GPX file from anywhere on the device,
-    // not just the project folder. The picked file is copied into
-    // <project>/tmp/ and then read normally.
+    // QField only lets plugins read files inside the project folder, so files
+    // picked from elsewhere are copied into this hidden folder first.
+    function _pickerTempDir() {
+        return qgisProject.homePath + "/.gpx_appender_tmp/"
+    }
+
+    // Open the OS-native file picker (Storage Access Framework on Android,
+    // native dialog on desktop) so the user can pick a file from anywhere —
+    // Downloads, SD card, Google Drive etc. — not just the project folder.
+    // No storage permission is needed: the picker grants access to the chosen
+    // file only. MIME "*/*" because Android often labels .gpx/.kml/.geojson
+    // files as generic binary, and a narrower filter would hide them.
     function browseDeviceGpxFile() {
-        platformUtilities.requestStoragePermission()
-        _gpxResourceSource = platformUtilities.getFile(qgisProject.homePath + "/tmp/", "{filename}", "*/*", plugin)
+        _gpxResourceSource = platformUtilities.getFile(_pickerTempDir(), "{filename}", "*/*", plugin)
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -139,7 +161,12 @@ Item {
         }
     }
 
-    // ── FeatureModel for import (batch mode) ─────────────────────────────────
+    // ── FeatureModel for import ──────────────────────────────────────────────
+    // Not used in batch mode: batch mode only commits when it is switched off
+    // and discards the commit result, so rejected features (e.g. a NOT NULL
+    // field with no value) were reported as imported and left stuck in the
+    // edit buffer. Without batch mode, create() commits each feature and
+    // returns false (after rolling back) when the layer rejects it.
     FeatureModel {
         id: importFeatureModel
         project: qgisProject
@@ -149,10 +176,55 @@ Item {
     // items: { wkt: string, label: string, checked: bool }
     ListModel { id: exportFeaturesModel }
 
-    // ── Field-mapping state (one row per detected GPX tag) ───────────────────
-    ListModel {
-        id: fieldMappingModel
-        // items: { fieldName: string, sourceTag: string }
+    // ── Field-mapping state, one model per destination ───────────────────────
+    // items: { fieldName: string, sourceTag: string } — one row per layer field
+    ListModel { id: pointMappingModel }
+    ListModel { id: lineMappingModel }
+
+    // ── Field Map section for one destination (points or lines) ──────────────
+    // One row per layer field; the dropdown picks the source from the file.
+    // Only a user choice (onActivated) writes back to the model, so rebuilding
+    // the source list can't feed back into currentIndex (binding loop).
+    component MappingSection: ColumnLayout {
+        id: section
+        property string title: ""
+        property var mappingModel: null
+        property var sources: []
+        Layout.fillWidth: true
+        spacing: 0
+        Label {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            text: section.title
+            font.pointSize: Theme.defaultFont.pointSize
+            font.bold: true
+            color: Theme.mainTextColor
+            elide: Text.ElideRight
+        }
+        Repeater {
+            model: section.mappingModel
+            delegate: RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                property int rowIdx: index
+                Label {
+                    text: fieldName
+                    font: Theme.defaultFont
+                    color: Theme.mainTextColor
+                    Layout.preferredWidth: 90
+                    elide: Text.ElideRight
+                }
+                ComboBox {
+                    Layout.fillWidth: true
+                    font: Theme.tipFont
+                    model: section.sources
+                    currentIndex: Math.max(0, section.sources.indexOf(sourceTag))
+                    onActivated: function(i) {
+                        section.mappingModel.setProperty(rowIdx, "sourceTag", section.sources[i])
+                    }
+                }
+            }
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -171,7 +243,10 @@ Item {
             refreshLayers()
             fileLabel.text = qsTr("No file selected")
             gpxTextArea.text = ""
-            fieldMappingModel.clear()
+            _fileHasPoints = false
+            _fileHasLines  = false
+            pointMappingModel.clear()
+            lineMappingModel.clear()
             statusLabel.text = ""
             progressBar.visible = false
             refreshGpxFolder()
@@ -267,16 +342,41 @@ Item {
                 width: importScrollView.width - importScrollView.ScrollBar.vertical.width - 4
                 spacing: 8
 
-            // ── Destination layer ─────────────────────────────────────────────
-            Label { text: qsTr("Destination layer"); font: Theme.defaultFont; color: Theme.mainTextColor }
-            ComboBox {
-                id: layerSelector
+            // ── Destination layers ────────────────────────────────────────────
+            // One destination per geometry kind, so a mixed file (waypoints +
+            // tracks) imports in one go. Before a file is loaded both rows
+            // show; afterwards only the kinds the file contains.
+            Label { text: qsTr("Destination layers"); font: Theme.defaultFont; color: Theme.mainTextColor }
+            GridLayout {
                 Layout.fillWidth: true
-                model: []
-                font: Theme.defaultFont
-                onCurrentTextChanged: {
-                    if (gpxTextArea.text.trim() !== "")
-                        buildFieldMapping(gpxTextArea.text)
+                columns: 2
+                columnSpacing: 8
+                rowSpacing: 4
+                Label {
+                    visible: pointLayerSelector.visible
+                    text: qsTr("Points →")
+                    font: Theme.defaultFont; color: Theme.mainTextColor
+                }
+                ComboBox {
+                    id: pointLayerSelector
+                    Layout.fillWidth: true
+                    visible: !_contentLoaded || _fileHasPoints
+                    model: []
+                    font: Theme.defaultFont
+                    onActivated: buildDestinationMapping("points")
+                }
+                Label {
+                    visible: lineLayerSelector.visible
+                    text: qsTr("Lines →")
+                    font: Theme.defaultFont; color: Theme.mainTextColor
+                }
+                ComboBox {
+                    id: lineLayerSelector
+                    Layout.fillWidth: true
+                    visible: !_contentLoaded || _fileHasLines
+                    model: []
+                    font: Theme.defaultFont
+                    onActivated: buildDestinationMapping("lines")
                 }
             }
 
@@ -327,19 +427,27 @@ Item {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                     }
-                    Label {
-                        Layout.fillWidth: true
-                        font: Theme.tipFont; color: Theme.secondaryTextColor
-                        wrapMode: Text.Wrap; opacity: 0.7
-                        text: qsTr("Note: 'Browse…' may not reach files outside the project folder on some devices — use 'Browse device storage…' instead.")
-                    }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
                         Button {
                             text: qsTr("Browse…")
                             font: Theme.defaultFont
-                            onClicked: gpxFileDialog.open()
+                            // Prefer QField's picker: it reaches any folder (incl.
+                            // Android's Downloads) and copies the file into the
+                            // project so it can be read. Android/iOS always need
+                            // it (sandboxed storage); on desktop, older QField
+                            // builds without it fall back to the Qt dialog.
+                            onClicked: {
+                                var usePicker = Qt.platform.os === "android" || Qt.platform.os === "ios"
+                                try {
+                                    usePicker = usePicker || !!(platformUtilities.capabilities & PlatformUtilities.FilePicker)
+                                } catch (e) {}
+                                if (usePicker)
+                                    browseDeviceGpxFile()
+                                else
+                                    gpxFileDialog.open()
+                            }
                         }
                         Label {
                             id: fileLabel
@@ -350,12 +458,11 @@ Item {
                             elide: Text.ElideMiddle
                         }
                     }
-                    Button {
+                    Label {
                         Layout.fillWidth: true
-                        text: qsTr("Browse device storage…")
-                        font: Theme.defaultFont
-                        visible: platformUtilities.capabilities & PlatformUtilities.FilePicker
-                        onClicked: browseDeviceGpxFile()
+                        font: Theme.tipFont; color: Theme.secondaryTextColor
+                        wrapMode: Text.Wrap; opacity: 0.7
+                        text: qsTr("Browse… can open files from anywhere on the device, e.g. Downloads, SD card or cloud storage.")
                     }
                     Button {
                         Layout.fillWidth: true
@@ -382,7 +489,7 @@ Item {
                         Layout.fillWidth: true
                         text: qsTr("Import")
                         font: Theme.defaultFont
-                        enabled: gpxTextArea.text.trim() !== "" && layerSelector.currentIndex >= 0
+                        enabled: _canImport
                         onClicked: startImport()
                     }
                 }   // end Tab 0
@@ -433,7 +540,7 @@ Item {
                         Layout.fillWidth: true
                         text: qsTr("Import")
                         font: Theme.defaultFont
-                        enabled: gpxTextArea.text.trim() !== "" && layerSelector.currentIndex >= 0
+                        enabled: _canImport
                         onClicked: startImport()
                     }
                 }   // end Tab 1
@@ -445,56 +552,35 @@ Item {
 
                     Label {
                         Layout.fillWidth: true
-                        text: fieldMappingModel.count > 0
+                        text: (pointMappingSection.visible || lineMappingSection.visible)
                               ? qsTr("Layer field  →  source  (or ignore):")
-                              : qsTr("Load a file first to see field mapping.")
+                              : qsTr("Load a file and choose a destination layer to see field mapping.")
                         font: Theme.tipFont; color: Theme.secondaryTextColor; wrapMode: Text.Wrap
                     }
                     // No inner ScrollView here — the outer importScrollView
                     // handles scrolling for the whole tab, so the field
                     // mapping rows just lay out at their natural height.
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: fieldMappingModel.count > 0
-                        spacing: 0
-                        Repeater {
-                            model: fieldMappingModel
-                            delegate: RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-                                property int rowIdx: index
-                                // Source list depends on the imported file's format — see
-                                // getFieldMappingSources() (fixed GPX tags, or dynamic
-                                // KML/GeoJSON attribute names).
-                                property var sources: plugin._fieldMappingSources
-                                Label {
-                                    text: fieldName
-                                    font: Theme.defaultFont
-                                    color: Theme.mainTextColor
-                                    Layout.preferredWidth: 90
-                                    elide: Text.ElideRight
-                                }
-                                ComboBox {
-                                    Layout.fillWidth: true
-                                    font: Theme.tipFont
-                                    model: parent.sources
-                                    currentIndex: {
-                                        var idx = parent.sources.indexOf(sourceTag)
-                                        return idx >= 0 ? idx : 0
-                                    }
-                                    onCurrentIndexChanged: {
-                                        fieldMappingModel.setProperty(rowIdx, "sourceTag",
-                                                                      parent.sources[currentIndex])
-                                    }
-                                }
-                            }
-                        }
+                    // Source lists depend on the file's format and the
+                    // destination kind — see getFieldMappingSources().
+                    MappingSection {
+                        id: pointMappingSection
+                        visible: _fileHasPoints && pointLayerSelector.currentIndex > 0 && pointMappingModel.count > 0
+                        title: qsTr("Points → %1").arg(pointLayerSelector.currentText)
+                        mappingModel: pointMappingModel
+                        sources: plugin._pointMappingSources
+                    }
+                    MappingSection {
+                        id: lineMappingSection
+                        visible: _fileHasLines && lineLayerSelector.currentIndex > 0 && lineMappingModel.count > 0
+                        title: qsTr("Lines → %1").arg(lineLayerSelector.currentText)
+                        mappingModel: lineMappingModel
+                        sources: plugin._lineMappingSources
                     }
                     Button {
                         Layout.fillWidth: true
                         text: qsTr("Import")
                         font: Theme.defaultFont
-                        enabled: gpxTextArea.text.trim() !== "" && layerSelector.currentIndex >= 0
+                        enabled: _canImport
                         onClicked: startImport()
                     }
                 }   // end Tab 2
@@ -818,18 +904,24 @@ Item {
         Qt.callLater(function() { gpxSubdirScanModel.folder = url })
     }
 
-    // Read a GPX file from any path and load it into the import dialog.
-    // If the file is outside the project directory (e.g. on Android external
-    // storage), it is temporarily copied into the project folder to read it,
-    // then moved back.  Files already inside the project are read directly.
-    function readAndLoadGpxFile(path) {
+    // Read a GPX/KML/GeoJSON file and load it into the import dialog.
+    // isPickedCopy: true when `path` is a temporary copy made by the device
+    // file picker (Browse…). The copy is deleted once its content is loaded,
+    // and foldername is left blank because the original folder is unknown.
+    // QField only lets plugins read files inside the project folder; a file
+    // outside it (only reachable via the fallback Qt dialog) is temporarily
+    // moved into the project folder to read it, then moved back.
+    function readAndLoadGpxFile(path, isPickedCopy) {
         // Capture filename (no extension) and parent folder for field mapping
         var cleanPath = path.replace(/\\/g, "/")
         var parts = cleanPath.split("/").filter(function(s) { return s !== "" })
+        // Unknown extension (e.g. "track.xml" from a browser download): the
+        // format is sniffed from the content once it has been read.
+        var knownExt = /\.(gpx|kml|geojson|json)$/i.test(cleanPath)
         _importedFormat = detectFormat(path)
         _importedFileName   = parts.length > 0
             ? parts[parts.length - 1].replace(/\.(gpx|kml|geojson|json)$/i, "") : ""
-        _importedFolderName = parts.length > 1 ? parts[parts.length - 2] : ""
+        _importedFolderName = (!isPickedCopy && parts.length > 1) ? parts[parts.length - 2] : ""
 
         fileLabel.text = FileUtils.fileName(path)
         statusLabel.text = qsTr("Reading file…")
@@ -853,10 +945,9 @@ Item {
             var text  = ""
             var asStr = String(raw)
             var looksValid = function(t) {
-                var s = t.trim()
-                return _importedFormat === "geojson"
-                    ? (s.charAt(0) === "{" || s.charAt(0) === "[")
-                    : s.charAt(0) === "<"
+                var c = t.trim().charAt(0)
+                if (!knownExt) return c === "<" || c === "{" || c === "["
+                return _importedFormat === "geojson" ? (c === "{" || c === "[") : c === "<"
             }
             if (asStr && looksValid(asStr)) {
                 text = asStr
@@ -865,6 +956,7 @@ Item {
                     text += String.fromCharCode(raw[i])
             }
             if (looksValid(text)) {
+                if (!knownExt) _importedFormat = detectFormatFromContent(text)
                 gpxTextArea.text = text
                 Qt.callLater(function() { gpxTextArea.cursorPosition = 0 })
                 onFileLoaded(text)
@@ -876,6 +968,10 @@ Item {
         }
         if (tempPath !== "")
             platformUtilities.renameFile(tempPath, path, true)
+        // The picker's temporary copy is no longer needed — its content is loaded.
+        if (isPickedCopy) {
+            try { platformUtilities.rmFile(path) } catch(e) {}
+        }
         progressBar.indeterminate = false
         progressBar.value = 1
         progressBar.visible = false
@@ -914,72 +1010,59 @@ Item {
 
     function onFileLoaded(content) {
         var types = detectContentTypes(content)
+        _fileHasPoints = types.hasWaypoints
+        _fileHasLines  = types.hasLines
         refreshLayers()
-        filterLayersByGpx(types.hasLines, types.hasWaypoints)
         buildFieldMapping(content)
-        statusLabel.text = summariseFile(content, types.hasLines, types.hasWaypoints)
+        var notes = [summariseFile(content, types.hasLines, types.hasWaypoints)]
+        if (types.hasWaypoints && pointLayerSelector.count <= 1)
+            notes.push(qsTr("No editable point layer in this project — the points can't be imported."))
+        if (types.hasLines && lineLayerSelector.count <= 1)
+            notes.push(qsTr("No editable line layer in this project — the lines can't be imported."))
+        statusLabel.text = notes.join("\n")
     }
 
-    // Filter the destination layer selector to types that match the GPX content.
-    // hasLines  → include line layers  (tracks and routes import as polylines)
-    // hasPoints → include point layers (only true <wpt> waypoints, not trkpt/rtept)
-    // If no matching layers exist the full list is left unchanged with a note.
-    function filterLayersByGpx(hasLines, hasPoints) {
-        if (!hasLines && !hasPoints) return
-        var allNames = layerSelector.model
-        if (!allNames || allNames.length === 0) return
-        var filtered = []
-        for (var i = 0; i < allNames.length; i++) {
-            var arr = qgisProject.mapLayersByName(allNames[i])
-            if (!arr || arr.length === 0) continue
-            var gt = arr[0].geometryType ? arr[0].geometryType() : -1
-            if (hasLines  && gt === Qgis.GeometryType.Line)  filtered.push(allNames[i])
-            if (hasPoints && gt === Qgis.GeometryType.Point) filtered.push(allNames[i])
+    // Rebuild one destination's Field Map rows (kind: "points" | "lines"):
+    // one row per field of the chosen layer, auto-matched to a source from
+    // the loaded file (GPX tag / KML name+description+ExtendedData / GeoJSON
+    // property), or "filename" / "foldername" / "(ignore)".
+    function buildDestinationMapping(kind, content) {
+        if (content === undefined) content = gpxTextArea.text
+        var isPoints = kind === "points"
+        var model    = isPoints ? pointMappingModel : lineMappingModel
+        var combo    = isPoints ? pointLayerSelector : lineLayerSelector
+        var sources  = getFieldMappingSources(content, kind)
+        var names    = []
+        if (combo.currentIndex > 0) {
+            var layer = qgisProject.mapLayersByName(combo.currentText)[0]
+            if (layer) names = layer.fields.names
         }
-        if (filtered.length > 0) {
-            filtered.sort()
-            layerSelector.model = filtered
-            layerSelector.currentIndex = 0
-        }
-        // If no matching layer exists, leave the full list and warn via status
-        if (filtered.length === 0) {
-            statusLabel.text = hasLines && !hasPoints
-                ? qsTr("GPX contains tracks/routes — select a line layer.")
-                : hasPoints && !hasLines
-                    ? qsTr("GPX contains waypoints — select a point layer.")
-                    : ""
-        }
+        // Sources first, so new rows resolve their dropdown index against them
+        if (isPoints) _pointMappingSources = sources
+        else          _lineMappingSources  = sources
+        model.clear()
+        for (var i = 0; i < names.length; i++)
+            model.append({ fieldName: names[i], sourceTag: autoMatchTagForField(names[i], sources) })
+        if (isPoints) pointFieldNames = names
+        else          lineFieldNames  = names
     }
 
-    // Build the field mapping model: one row per layer field, source = a tag
-    // from the loaded file (GPX tag / KML name+description+ExtendedData /
-    // GeoJSON property), or "filename" / "foldername" / "(ignore)".
     function buildFieldMapping(content) {
-        fieldMappingModel.clear()
-        var layerName = layerSelector.currentText
-        if (!layerName) return
-        var layer = qgisProject.mapLayersByName(layerName)[0]
-        if (!layer) return
-
-        layerFieldNames = layer.fields.names
-        _fieldMappingSources = getFieldMappingSources(content)
-
-        for (var fi = 0; fi < layerFieldNames.length; fi++) {
-            var fn  = layerFieldNames[fi]
-            var src = autoMatchTagForField(fn, _fieldMappingSources)
-            fieldMappingModel.append({ fieldName: fn, sourceTag: src })
-        }
+        buildDestinationMapping("points", content)
+        buildDestinationMapping("lines", content)
     }
-
     // Build the list of source tags offered in the Field Map tab for the
     // current format / loaded content.
-    function getFieldMappingSources(content) {
+    function getFieldMappingSources(content, kind) {
         var sources = ["(ignore)"]
         if (_importedFormat === "kml") {
             sources = sources.concat(["name", "description"])
             sources = sources.concat(extractKmlDataNames(content))
         } else if (_importedFormat === "geojson") {
             sources = sources.concat(extractGeoJsonPropertyNames(content))
+        } else if (kind === "lines") {
+            // Tags read from <trk>/<rte> — see gpxLineAttrs()
+            sources = sources.concat(["name", "desc", "cmt", "type", "time"])
         } else {
             sources = sources.concat(["name","time","desc","cmt","ele",
                                        "sat","hdop","vdop","pdop","sym","type",
@@ -1028,69 +1111,102 @@ Item {
         return "(ignore)"
     }
 
+    // Fill the two destination dropdowns with editable point / line layers.
+    // Index 0 is always "(don't import)". A previous choice is kept while the
+    // layer still exists; otherwise the first layer is preselected.
     function refreshLayers() {
         var layers = ProjectUtils.mapLayers(qgisProject)
-        var names = []
+        var pts = [], lns = []
         for (var id in layers) {
             var layer = layers[id]
-            if (!layer || !layer.supportsEditing) continue
+            if (!layer || !layer.supportsEditing || layer.readOnly === true) continue
             var gt = layer.geometryType ? layer.geometryType() : -1
-            if (gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line)
-                names.push(layer.name)
+            if (gt === Qgis.GeometryType.Point)     pts.push(layer.name)
+            else if (gt === Qgis.GeometryType.Line) lns.push(layer.name)
         }
-        names.sort()
-        layerSelector.model = names
-        layerSelector.currentIndex = names.length > 0 ? 0 : -1
+        _setDestinationModel(pointLayerSelector, pts)
+        _setDestinationModel(lineLayerSelector, lns)
     }
 
+    function _setDestinationModel(combo, names) {
+        names.sort()
+        var previous = combo.currentIndex > 0 ? combo.currentText : ""
+        combo.model = [qsTr("(don't import)")].concat(names)
+        var idx = previous ? names.indexOf(previous) : -1
+        combo.currentIndex = idx >= 0 ? idx + 1 : (names.length > 0 ? 1 : 0)
+    }
+    // Import every kind the file contains into its chosen destination layer.
     function startImport() {
-        var layerName = layerSelector.currentText
-        if (!layerName) { statusLabel.text = qsTr("Please select a layer."); return }
-        var layer = qgisProject.mapLayersByName(layerName)[0]
-        if (!layer) { statusLabel.text = qsTr("Layer not found: ") + layerName; return }
         var content = gpxTextArea.text.trim()
         if (!content) { statusLabel.text = qsTr("Please load or paste file content first."); return }
 
-        var gt = layer.geometryType ? layer.geometryType() : -1
-
-        // ── Type-mismatch guard ──────────────────────────────────────────────
-        // Detect what the file actually contains and warn if the layer type
-        // won't produce useful results.
         var types = detectContentTypes(content)
-        var hasLines = types.hasLines, hasWaypoints = types.hasWaypoints
-
-        if (gt === Qgis.GeometryType.Line && !hasLines) {
-            statusLabel.text = qsTr("File has no lines/tracks/routes — nothing to import into a line layer. Use a point layer for points/waypoints.")
+        var jobs = []
+        if (types.hasWaypoints && pointLayerSelector.currentIndex > 0)
+            jobs.push({ kind: "points", layerName: pointLayerSelector.currentText })
+        if (types.hasLines && lineLayerSelector.currentIndex > 0)
+            jobs.push({ kind: "lines", layerName: lineLayerSelector.currentText })
+        if (jobs.length === 0) {
+            statusLabel.text = qsTr("Choose a destination layer for the points and/or lines in this file.")
             return
         }
-        if (gt === Qgis.GeometryType.Point && !hasWaypoints && hasLines) {
-            statusLabel.text = qsTr("File has lines but no points — importing into a point layer would create one point per vertex. Switch to a line layer for a polyline result.")
-            return
-        }
 
-        statusLabel.text = qsTr("Parsing file…")
+        statusLabel.text = qsTr("Importing…")
         progressBar.indeterminate = true
         progressBar.visible = true
-        importButton.enabled = false
 
-        var count = (gt === Qgis.GeometryType.Line)
-            ? importAsLines(layer, content)
-            : importAsPoints(layer, content)
+        var report = [], total = 0
+        for (var j = 0; j < jobs.length; j++) {
+            var job  = jobs[j]
+            var what = job.kind === "points" ? qsTr("point(s)") : qsTr("line(s)")
+            var layer = qgisProject.mapLayersByName(job.layerName)[0]
+            if (!layer) { report.push(qsTr("Layer not found: %1").arg(job.layerName)); continue }
+            _importFailedCount = 0
+            var count = 0
+            try {
+                count = job.kind === "lines" ? importAsLines(layer, content)
+                                             : importAsPoints(layer, content)
+            } catch (e) {
+                // Report the error rather than leaving the status stuck
+                report.push(qsTr("Import into '%1' failed: %2").arg(job.layerName).arg(String(e)))
+                continue
+            }
+            total += count
+            if (count > 0) {
+                var line = qsTr("%1 %2 imported into '%3'.").arg(count).arg(what).arg(job.layerName)
+                if (_importFailedCount > 0)
+                    line += qsTr(" %1 could not be saved — check required fields; details are in the QField message log.").arg(_importFailedCount)
+                report.push(line)
+            } else if (_importFailedCount > 0) {
+                report.push(qsTr("'%1' refused all %2 %3 — most likely a required (NOT NULL) field has no value. Map a source to it on the Field Map tab, or see the QField message log.")
+                            .arg(job.layerName).arg(_importFailedCount).arg(what))
+            } else {
+                report.push(qsTr("No %1 found for '%2' — check the file is valid.").arg(what).arg(job.layerName))
+            }
+        }
+        // Mention kinds in the file that were deliberately left out
+        if (types.hasWaypoints && pointLayerSelector.currentIndex <= 0)
+            report.push(qsTr("Points were not imported (no point destination chosen)."))
+        if (types.hasLines && lineLayerSelector.currentIndex <= 0)
+            report.push(qsTr("Lines were not imported (no line destination chosen)."))
 
         progressBar.indeterminate = false
         progressBar.value = 1.0
-        importButton.enabled = true
-
-        if (count > 0) {
-            var note = ""
-            // Warn when mixed content imported into a line layer — points are silently skipped
-            if (gt === Qgis.GeometryType.Line && hasWaypoints && hasLines)
-                note = qsTr(" (points in this file were skipped — line layer only accepts lines/tracks/routes)")
-            statusLabel.text = qsTr("%1 feature(s) imported into '%2'.").arg(count).arg(layerName) + note
-            mainWindow.displayToast(qsTr("%1 feature(s) imported").arg(count))
-        } else {
-            statusLabel.text = qsTr("No features found — check the file is valid.")
-        }
+        statusLabel.text = report.join("\n")
+        if (total > 0) mainWindow.displayToast(qsTr("%1 feature(s) imported").arg(total))
+    }
+    // True when the layer's geometry type stores Z (PointZ = 1001,
+    // LineStringZM = 3002, legacy 2.5D types flagged with 0x80000000).
+    // QGIS rejects Z geometries on a 2D layer at commit time ("geometry type
+    // is not compatible with the current layer"), so elevation is only
+    // written when the layer can hold it.
+    function layerHasZ(layer) {
+        var t = -1
+        try { t = layer.wkbType() } catch (e) {}
+        if (typeof t !== "number" || t < 0) return true   // unknown → keep Z
+        if (t >= 0x80000000) return true                  // 2.5D types
+        var dim = Math.floor(t / 1000)                    // 0 XY, 1 Z, 2 M, 3 ZM
+        return dim === 1 || dim === 3
     }
 
     function gpxPointToLayerCrs(p, layerCrs) {
@@ -1101,22 +1217,21 @@ Item {
         return GeometryUtils.reprojectPoint(src, wgs84, layerCrs)
     }
 
-    // Use field mapping model to stamp attributes onto a feature.
-    // sourceTag can be a GPX tag name, "filename", "foldername", or "(ignore)".
-    function stampMappedFields(feat, p) {
-        for (var i = 0; i < fieldMappingModel.count; i++) {
-            var item = fieldMappingModel.get(i)
+    // Stamp attributes onto a feature using one destination's field mapping.
+    // sourceTag can be a source tag name, "filename", "foldername", or "(ignore)".
+    function stampMappedFields(feat, p, model, fieldNames) {
+        for (var i = 0; i < model.count; i++) {
+            var item = model.get(i)
             if (item.sourceTag === "(ignore)") continue
             var val = null
             if      (item.sourceTag === "filename")   val = _importedFileName
             else if (item.sourceTag === "foldername") val = _importedFolderName
             else                                      val = p[item.sourceTag]
             if (val === undefined || val === null || val === "") continue
-            var fieldIdx = layerFieldNames.indexOf(item.fieldName)
+            var fieldIdx = fieldNames.indexOf(item.fieldName)
             if (fieldIdx >= 0) feat.setAttribute(fieldIdx, String(val))
         }
     }
-
     function importAsPoints(layer, content) {
         var pts = []
         if (_importedFormat === "kml") {
@@ -1124,46 +1239,47 @@ Item {
         } else if (_importedFormat === "geojson") {
             pts = parseGeoJsonPoints(parseGeoJson(content))
         } else {
-            pts = pts.concat(parsePointElements(content, "wpt"))
-            pts = pts.concat(parsePointElements(content, "trkpt"))
-            pts = pts.concat(parsePointElements(content, "rtept"))
+            // Only standalone waypoints become point features; track/route
+            // vertices belong to line geometries (see the type guard in
+            // startImport and the README's layer-type rules).
+            pts = parsePointElements(content, "wpt")
         }
         if (pts.length === 0) return 0
 
         var layerCrs = layer.crs
+        var wantZ = layerHasZ(layer)
         importFeatureModel.currentLayer = layer
-        importFeatureModel.batchMode = true
         var count = 0
         for (var i = 0; i < pts.length; i++) {
             try {
                 var p = pts[i]
                 var lp = gpxPointToLayerCrs(p, layerCrs)
                 if (!lp) continue
-                var wkt = (p.ele !== null)
+                var useZ = wantZ && p.ele !== null
+                var wkt = useZ
                     ? "POINT Z(" + lp.x + " " + lp.y + " " + lp.z + ")"
                     : "POINT("   + lp.x + " " + lp.y + ")"
                 var geom = GeometryUtils.createGeometryFromWkt(wkt)
-                if (!geom && p.ele !== null) {
+                if (!geom && useZ) {
                     wkt  = "POINT(" + lp.x + " " + lp.y + ")"
                     geom = GeometryUtils.createGeometryFromWkt(wkt)
                 }
                 if (!geom) continue
                 var feat = FeatureUtils.createBlankFeature(layer.fields, geom)
-                stampMappedFields(feat, p)
+                stampMappedFields(feat, p, pointMappingModel, pointFieldNames)
                 importFeatureModel.feature = feat
                 if (importFeatureModel.create()) count++
+                else _importFailedCount++
             } catch(e) {
                 iface.logMessage("GPX import point error: " + e)
             }
         }
-        importFeatureModel.batchMode = false
         return count
     }
 
     function importAsLines(layer, content) {
         var layerCrs = layer.crs
         importFeatureModel.currentLayer = layer
-        importFeatureModel.batchMode = true
         var count = 0
 
         // groups: [{ points: [{lat,lon,ele}], attrs: {name, ...} }]
@@ -1173,15 +1289,21 @@ Item {
         } else if (_importedFormat === "geojson") {
             groups = parseGeoJsonLines(parseGeoJson(content))
         } else {
-            var segs = splitByTag(content, "trkseg")
-            for (var i = 0; i < segs.length; i++) {
-                var pts = parsePointElements(segs[i], "trkpt")
-                if (pts.length >= 2) groups.push({ points: pts, attrs: {} })
+            // Each track segment becomes one line carrying its parent <trk>'s
+            // tags (name, desc, …), so the Field Map applies to tracks too.
+            var trks = splitByTag(content, "trk")
+            if (trks.length === 0) trks = [content]   // e.g. <trk> written with attributes
+            for (var k = 0; k < trks.length; k++) {
+                var segs = splitByTag(trks[k], "trkseg")
+                for (var i = 0; i < segs.length; i++) {
+                    var pts = parsePointElements(segs[i], "trkpt")
+                    if (pts.length >= 2) groups.push({ points: pts, attrs: gpxLineAttrs(trks[k], pts) })
+                }
             }
             var rtes = splitByTag(content, "rte")
             for (var j = 0; j < rtes.length; j++) {
                 var rpts = parsePointElements(rtes[j], "rtept")
-                if (rpts.length >= 2) groups.push({ points: rpts, attrs: { name: extractTagValue(rtes[j], "name") || "" } })
+                if (rpts.length >= 2) groups.push({ points: rpts, attrs: gpxLineAttrs(rtes[j], rpts) })
             }
         }
 
@@ -1190,17 +1312,17 @@ Item {
             if (grp.points.length < 2) continue
             var feat = buildLineFeature(layer, grp.points, grp.attrs.name || "", layerCrs)
             if (feat) {
-                stampMappedFields(feat, grp.attrs)
+                stampMappedFields(feat, grp.attrs, lineMappingModel, lineFieldNames)
                 importFeatureModel.feature = feat
                 if (importFeatureModel.create()) count++
+                else _importFailedCount++
             }
         }
-        importFeatureModel.batchMode = false
         return count
     }
 
     function buildLineFeature(layer, pts, name, layerCrs) {
-        var hasZ = pts.some(function(p) { return p.ele !== null })
+        var hasZ = layerHasZ(layer) && pts.some(function(p) { return p.ele !== null })
         var coords = pts.map(function(p) {
             var lp = gpxPointToLayerCrs(p, layerCrs)
             return hasZ ? (lp.x + " " + lp.y + " " + (p.ele !== null ? lp.z : 0))
@@ -1713,6 +1835,20 @@ Item {
             })
         }
         return results
+    }
+
+    // Attributes of a GPX line (<trk> or <rte>): its own tags, read only from
+    // the part before the first segment/point so a point's <name> or <desc>
+    // isn't picked up, plus the first point's time.
+    function gpxLineAttrs(xml, pts) {
+        var cut  = xml.search(/<(trkseg|trkpt|rtept)[\s>]/)
+        var head = cut >= 0 ? xml.substring(0, cut) : xml
+        var attrs = {}
+        var tags = ["name", "desc", "cmt", "type"]
+        for (var i = 0; i < tags.length; i++)
+            attrs[tags[i]] = extractTagValue(head, tags[i]) || ""
+        attrs.time = (pts && pts.length > 0) ? (pts[0].time || "") : ""
+        return attrs
     }
 
     function splitByTag(xml, tagName) {
