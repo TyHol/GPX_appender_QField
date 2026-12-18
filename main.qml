@@ -344,12 +344,16 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(importContent.implicitHeight, mainWindow.height * 0.45)
                 clip: true
+                // contentWidth = visible width: scroll up/down only, never sideways
+                contentWidth: availableWidth
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy:   ScrollBar.AsNeeded
 
             ColumnLayout {
                 id: importContent
-                width: importScrollView.width - importScrollView.ScrollBar.vertical.width - 4
+                // Fixed gap for the scroll bar: its width changes (8–16) as it
+                // appears/activates, which would make the layout shift sideways.
+                width: importScrollView.availableWidth - 20
                 spacing: 8
 
             // ── Destination layers ────────────────────────────────────────────
@@ -518,6 +522,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 260
                         clip: true
+                        contentWidth: availableWidth
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                         ScrollBar.vertical.policy:   ScrollBar.AsNeeded
 
@@ -624,12 +629,16 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(exportContent.implicitHeight, mainWindow.height * 0.45)
                 clip: true
+                // contentWidth = visible width: scroll up/down only, never sideways
+                contentWidth: availableWidth
                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                 ScrollBar.vertical.policy:   ScrollBar.AsNeeded
 
             ColumnLayout {
                 id: exportContent
-                width: exportScrollView.width - exportScrollView.ScrollBar.vertical.width - 4
+                // Fixed gap for the scroll bar: its width changes (8–16) as it
+                // appears/activates, which would make the layout shift sideways.
+                width: exportScrollView.availableWidth - 20
                 spacing: 12
 
                 Label { text: qsTr("Layer to export"); font: Theme.defaultFont; color: Theme.mainTextColor }
