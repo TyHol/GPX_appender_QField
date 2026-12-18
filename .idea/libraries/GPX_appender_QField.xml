@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="GPX_appender_QField">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/GPX_appender_QField.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>
