@@ -69,6 +69,20 @@ Item {
     readonly property bool _canExport: exportLayerSelector.currentIndex >= 0
                                        && exportFilenameField.text.trim() !== ""
 
+    // ── Show on map ──────────────────────────────────────────────────────────
+    // The loaded file's points and lines drawn over the map without importing
+    // them; nothing is added to the project. Kept in WGS 84 and reprojected to
+    // the map CRS once (again if the map CRS changes) — see _paintOverlay().
+    property var    _mapCanvas:        iface.mapCanvas()
+    property string _loadedName:       ""   // file name of the loaded content, or "Pasted text"
+    property string _overlayName:      ""   // what is on the map; "" = nothing shown
+    property var    _overlayWgsPoints: []   // [{lon, lat, name}]
+    property var    _overlayWgsLines:  []   // [[{lon, lat}, …], …]
+    property var    _overlayPoints:    []   // [{x, y, name}] in the map CRS
+    property var    _overlayLines:     []   // [[x0, y0, x1, y1, …], …] in the map CRS
+    property var    _overlayBox:       null // {minX, minY, maxX, maxY} in the map CRS
+    readonly property color _overlayColour: "#d500f9"
+
     // GPX tags we know how to detect and map
 
     Component.onCompleted: {
@@ -263,6 +277,69 @@ Item {
             refreshGpxFolder()
             gpxDialog.open()
         }
+    }
+
+    // ── Show on map: drawn on QField's map canvas ────────────────────────────
+    Item {
+        id: overlayLayer
+        parent: plugin._mapCanvas
+        anchors.fill: parent
+        visible: plugin._overlayName !== ""
+
+        Canvas {
+            id: overlayCanvas
+            anchors.fill: parent
+            renderStrategy: Canvas.Cooperative
+            onPaint: plugin._paintOverlay(getContext("2d"), width, height)
+        }
+
+        // What is shown: tap the name to zoom to it, ✕ to remove it.
+        Rectangle {
+            id: overlayChip
+            readonly property real side: 56      // clear of QField's buttons down both edges
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: (plugin.mainWindow.sceneTopMargin || 0) + 8
+            width: Math.min(parent.width - 2 * side, chipRow.implicitWidth + 16)
+            height: 40
+            radius: height / 2
+            color: "#f2ffffff"
+            border.color: plugin._overlayColour
+            border.width: 2
+
+            RowLayout {
+                id: chipRow
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 2
+                spacing: 2
+                Label {
+                    Layout.fillWidth: true
+                    text: plugin._overlayName
+                    elide: Text.ElideMiddle
+                    font: Theme.tipFont
+                    color: "#212121"
+                    MouseArea { anchors.fill: parent; onClicked: plugin.zoomToOverlay() }
+                }
+                QfToolButton {
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 36
+                    round: true
+                    bgcolor: "transparent"
+                    iconSource: Theme.getThemeVectorIcon("ic_close_white_24dp")
+                    iconColor: "#212121"
+                    onClicked: plugin.clearOverlay()
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: plugin._mapCanvas ? plugin._mapCanvas.mapSettings : null
+        enabled: plugin._overlayName !== ""
+        function onVisibleExtentChanged()  { overlayCanvas.requestPaint() }
+        function onRotationChanged()       { overlayCanvas.requestPaint() }
+        function onOutputSizeChanged()     { overlayCanvas.requestPaint() }
+        function onDestinationCrsChanged() { plugin._projectOverlay() }
     }
 
     Dialog {
@@ -491,6 +568,7 @@ Item {
                                 progressBar.indeterminate = false
                                 progressBar.visible = false
                                 if (gpxTextArea.text.trim().length > 0) {
+                                    _loadedName = qsTr("Pasted text")
                                     gpxTextArea.cursorPosition = 0
                                     _importedFormat = detectFormatFromContent(gpxTextArea.text)
                                     onFileLoaded(gpxTextArea.text)
@@ -584,16 +662,27 @@ Item {
             }   // end importContent ColumnLayout
             }   // end importScrollView
 
-            // ── Import action ─────────────────────────────────────────────────
-            // Outside the scroll area so it is always on screen: inside it,
+            // ── Actions ───────────────────────────────────────────────────────
+            // Outside the scroll area so they are always on screen: inside it,
             // the button could sit below the visible area with no hint, and
             // the green Import/Export mode switch at the top got tapped instead.
-            Button {
+            RowLayout {
                 Layout.fillWidth: true
-                text: qsTr("Import now")
-                font: Theme.defaultFont
-                enabled: _canImport
-                onClicked: startImport()
+                spacing: 8
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("Show on map")
+                    font: Theme.defaultFont
+                    enabled: _contentLoaded
+                    onClicked: showOnMap()
+                }
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("Import now")
+                    font: Theme.defaultFont
+                    enabled: _canImport
+                    onClicked: startImport()
+                }
             }
 
             // ── Status / progress (always visible, below tabs) ────────────────
@@ -883,6 +972,7 @@ Item {
         _importedFolderName = (!isPickedCopy && parts.length > 1) ? parts[parts.length - 2] : ""
 
         fileLabel.text = FileUtils.fileName(path)
+        _loadedName = fileLabel.text
         statusLabel.text = qsTr("Reading file…")
         progressBar.indeterminate = true
         progressBar.visible = true
@@ -1191,18 +1281,43 @@ Item {
             if (fieldIdx >= 0) feat.setAttribute(fieldIdx, String(val))
         }
     }
-    function importAsPoints(layer, content) {
-        var pts = []
-        if (_importedFormat === "kml") {
-            pts = parseKmlPoints(content)
-        } else if (_importedFormat === "geojson") {
-            pts = parseGeoJsonPoints(parseGeoJson(content))
-        } else {
-            // Only standalone waypoints become point features; track/route
-            // vertices belong to line geometries (see the type guard in
-            // startImport and the README's layer-type rules).
-            pts = parsePointElements(content, "wpt")
+    // Points in the loaded content, in WGS 84: [{lat, lon, ele, name, …}].
+    // Used by import and Show on map.
+    function parseFilePoints(content) {
+        if (_importedFormat === "kml")     return parseKmlPoints(content)
+        if (_importedFormat === "geojson") return parseGeoJsonPoints(parseGeoJson(content))
+        // Only standalone waypoints become points; track/route vertices
+        // belong to lines (see the README's layer-type rules).
+        return parsePointElements(content, "wpt")
+    }
+
+    // Lines in the loaded content, in WGS 84:
+    // [{ points: [{lat, lon, ele, …}], attrs: {name, …} }]. Used by import and Show on map.
+    function parseFileLines(content) {
+        if (_importedFormat === "kml")     return parseKmlLines(content)
+        if (_importedFormat === "geojson") return parseGeoJsonLines(parseGeoJson(content))
+        // Each track segment becomes one line carrying its parent <trk>'s
+        // tags (name, desc, …), so the Field Map applies to tracks too.
+        var groups = []
+        var trks = splitByTag(content, "trk")
+        if (trks.length === 0) trks = [content]   // e.g. <trk> written with attributes
+        for (var k = 0; k < trks.length; k++) {
+            var segs = splitByTag(trks[k], "trkseg")
+            for (var i = 0; i < segs.length; i++) {
+                var pts = parsePointElements(segs[i], "trkpt")
+                if (pts.length >= 2) groups.push({ points: pts, attrs: gpxLineAttrs(trks[k], pts) })
+            }
         }
+        var rtes = splitByTag(content, "rte")
+        for (var j = 0; j < rtes.length; j++) {
+            var rpts = parsePointElements(rtes[j], "rtept")
+            if (rpts.length >= 2) groups.push({ points: rpts, attrs: gpxLineAttrs(rtes[j], rpts) })
+        }
+        return groups
+    }
+
+    function importAsPoints(layer, content) {
+        var pts = parseFilePoints(content)
         if (pts.length === 0) return 0
 
         var layerCrs = layer.crs
@@ -1241,31 +1356,7 @@ Item {
         importFeatureModel.currentLayer = layer
         var count = 0
 
-        // groups: [{ points: [{lat,lon,ele}], attrs: {name, ...} }]
-        var groups = []
-        if (_importedFormat === "kml") {
-            groups = parseKmlLines(content)
-        } else if (_importedFormat === "geojson") {
-            groups = parseGeoJsonLines(parseGeoJson(content))
-        } else {
-            // Each track segment becomes one line carrying its parent <trk>'s
-            // tags (name, desc, …), so the Field Map applies to tracks too.
-            var trks = splitByTag(content, "trk")
-            if (trks.length === 0) trks = [content]   // e.g. <trk> written with attributes
-            for (var k = 0; k < trks.length; k++) {
-                var segs = splitByTag(trks[k], "trkseg")
-                for (var i = 0; i < segs.length; i++) {
-                    var pts = parsePointElements(segs[i], "trkpt")
-                    if (pts.length >= 2) groups.push({ points: pts, attrs: gpxLineAttrs(trks[k], pts) })
-                }
-            }
-            var rtes = splitByTag(content, "rte")
-            for (var j = 0; j < rtes.length; j++) {
-                var rpts = parsePointElements(rtes[j], "rtept")
-                if (rpts.length >= 2) groups.push({ points: rpts, attrs: gpxLineAttrs(rtes[j], rpts) })
-            }
-        }
-
+        var groups = parseFileLines(content)
         for (var g = 0; g < groups.length; g++) {
             var grp = groups[g]
             if (grp.points.length < 2) continue
@@ -1293,6 +1384,192 @@ Item {
         var feat = FeatureUtils.createBlankFeature(layer.fields, geom)
         if (name) trySetField(feat, layer.fields, ["name"], name)
         return feat
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    //  SHOW ON MAP — draw the loaded file over the map without importing it
+    // ══════════════════════════════════════════════════════════════════════════
+
+    function showOnMap() {
+        var content = gpxTextArea.text.trim()
+        if (!content) { statusLabel.text = qsTr("Please load or paste file content first."); return }
+        var pts = [], lines = []
+        try {
+            pts   = parseFilePoints(content)
+            lines = parseFileLines(content)
+        } catch (e) {
+            statusLabel.text = qsTr("Could not read the file: ") + e
+            return
+        }
+        var ok = function(q) { return isFinite(q.lon) && isFinite(q.lat) }
+        var wgsPts = [], wgsLines = []
+        for (var i = 0; i < pts.length; i++)
+            if (ok(pts[i])) wgsPts.push({ lon: pts[i].lon, lat: pts[i].lat, name: pts[i].name ? String(pts[i].name) : "" })
+        for (var j = 0; j < lines.length; j++) {
+            var line = lines[j].points.filter(ok)
+            if (line.length >= 2) wgsLines.push(line)
+        }
+        if (wgsPts.length === 0 && wgsLines.length === 0) {
+            statusLabel.text = qsTr("Nothing to show: no points or lines found.")
+            return
+        }
+        _overlayWgsPoints = wgsPts
+        _overlayWgsLines  = wgsLines
+        _overlayName      = _loadedName || qsTr("Loaded file")
+        if (!_projectOverlay()) {
+            clearOverlay()
+            statusLabel.text = qsTr("Could not place the file on the map.")
+            return
+        }
+        gpxDialog.close()
+        zoomToOverlay()
+        var what = []
+        if (wgsLines.length) what.push(qsTr("%1 line(s)").arg(wgsLines.length))
+        if (wgsPts.length)   what.push(qsTr("%1 point(s)").arg(wgsPts.length))
+        mainWindow.displayToast(qsTr("Showing %1: %2").arg(_overlayName).arg(what.join(", ")))
+    }
+
+    function clearOverlay() {
+        _overlayName      = ""
+        _overlayWgsPoints = []
+        _overlayWgsLines  = []
+        _overlayPoints    = []
+        _overlayLines     = []
+        _overlayBox       = null
+        overlayCanvas.requestPaint()
+    }
+
+    // Reproject the overlay to the map CRS: when shown, and when the map CRS
+    // changes. Returns false if nothing could be placed.
+    function _projectOverlay() {
+        if (!_mapCanvas || _overlayName === "") return false
+        var dst   = _mapCanvas.mapSettings.destinationCrs
+        var wgs84 = CoordinateReferenceSystemUtils.wgs84Crs()
+        var box   = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+        var toMap = function(lon, lat) {
+            var q = GeometryUtils.reprojectPoint(GeometryUtils.point(lon, lat), wgs84, dst)
+            if (!q || !isFinite(q.x) || !isFinite(q.y)) return null
+            if (q.x < box.minX) box.minX = q.x
+            if (q.x > box.maxX) box.maxX = q.x
+            if (q.y < box.minY) box.minY = q.y
+            if (q.y > box.maxY) box.maxY = q.y
+            return q
+        }
+        var mapPts = []
+        for (var i = 0; i < _overlayWgsPoints.length; i++) {
+            var p = _overlayWgsPoints[i]
+            var q = toMap(p.lon, p.lat)
+            if (q) mapPts.push({ x: q.x, y: q.y, name: p.name })
+        }
+        var mapLines = []
+        for (var j = 0; j < _overlayWgsLines.length; j++) {
+            var src = _overlayWgsLines[j], xy = []
+            for (var k = 0; k < src.length; k++) {
+                var r = toMap(src[k].lon, src[k].lat)
+                if (r) xy.push(r.x, r.y)
+            }
+            if (xy.length >= 4) mapLines.push(xy)
+        }
+        _overlayPoints = mapPts
+        _overlayLines  = mapLines
+        _overlayBox    = isFinite(box.minX) ? box : null
+        overlayCanvas.requestPaint()
+        return _overlayBox !== null
+    }
+
+    // Fit the map to what is shown (a lone point is only centred on).
+    function zoomToOverlay() {
+        var b = _overlayBox
+        if (!b || !_mapCanvas) return
+        var ms  = _mapCanvas.mapSettings
+        var one = (b.minX === b.maxX && b.minY === b.maxY)
+        var pts = one ? [GeometryUtils.point(b.minX, b.minY)]
+                      : [GeometryUtils.point(b.minX, b.minY), GeometryUtils.point(b.maxX, b.maxY)]
+        try {
+            ms.setExtentFromPoints(pts, 2000, true)   // never closer than 1:2000
+        } catch (e) {
+            if (one) ms.setCenter(pts[0])
+            else     ms.setExtent(GeometryUtils.createRectangleFromPoints(pts[0], pts[1]))
+        }
+    }
+
+    // Map → screen is an affine transform (pan, zoom, rotation), so it is
+    // measured once per repaint from three points instead of calling
+    // coordinateToScreen() for every vertex.
+    function _paintOverlay(ctx, w, h) {
+        ctx.reset()
+        if (_overlayName === "" || !_mapCanvas) return
+        var ms = _mapCanvas.mapSettings
+        var c  = ms.center
+        var d  = ms.mapUnitsPerPoint * 100
+        if (!c || !(d > 0)) return
+        var s0 = ms.coordinateToScreen(GeometryUtils.point(c.x, c.y))
+        var sx = ms.coordinateToScreen(GeometryUtils.point(c.x + d, c.y))
+        var sy = ms.coordinateToScreen(GeometryUtils.point(c.x, c.y + d))
+        var ax = (sx.x - s0.x) / d, ay = (sx.y - s0.y) / d   // screen change per map x unit
+        var bx = (sy.x - s0.x) / d, by = (sy.y - s0.y) / d   // screen change per map y unit
+        var ox = s0.x - c.x * ax - c.y * bx
+        var oy = s0.y - c.x * ay - c.y * by
+
+        // Lines: segments wholly off one side of the screen are skipped, and
+        // vertices closer than 1.5 px to the last drawn one are dropped.
+        var M = 50
+        var side = function(x, y) {
+            return (x < -M ? 1 : x > w + M ? 2 : 0) | (y < -M ? 4 : y > h + M ? 8 : 0)
+        }
+        ctx.beginPath()
+        for (var i = 0; i < _overlayLines.length; i++) {
+            var xy = _overlayLines[i], last = xy.length - 2
+            var px = 0, py = 0, pc = 0
+            for (var k = 0; k <= last; k += 2) {
+                var x = ox + xy[k] * ax + xy[k + 1] * bx
+                var y = oy + xy[k] * ay + xy[k + 1] * by
+                var sc = side(x, y)
+                if (k === 0 || (pc & sc) !== 0) {
+                    ctx.moveTo(x, y)
+                } else {
+                    var dx = x - px, dy = y - py
+                    if (dx * dx + dy * dy < 2.25 && k !== last) continue
+                    ctx.lineTo(x, y)
+                }
+                px = x; py = y; pc = sc
+            }
+        }
+        ctx.lineCap  = "round"
+        ctx.lineJoin = "round"
+        ctx.lineWidth   = 6                    // white casing + coloured line
+        ctx.strokeStyle = "#e6ffffff"
+        ctx.stroke()
+        ctx.lineWidth   = 3
+        ctx.strokeStyle = _overlayColour
+        ctx.stroke()
+
+        // Points, labelled with their names unless there are very many.
+        var labels = _overlayPoints.length <= 200
+        ctx.font = "bold 12px sans-serif"
+        for (var j = 0; j < _overlayPoints.length; j++) {
+            var p  = _overlayPoints[j]
+            var px2 = ox + p.x * ax + p.y * bx
+            var py2 = oy + p.x * ay + p.y * by
+            if (px2 < -20 || py2 < -20 || px2 > w + 20 || py2 > h + 20) continue
+            ctx.beginPath()
+            ctx.arc(px2, py2, 6, 0, 2 * Math.PI)
+            ctx.fillStyle = _overlayColour
+            ctx.fill()
+            ctx.lineWidth   = 2
+            ctx.strokeStyle = "#ffffff"
+            ctx.stroke()
+            if (labels && p.name) {
+                // to the right of the point, or the left if it would run off screen
+                var tw = ctx.measureText(p.name).width
+                var lx = (px2 + 10 + tw > w - 4 && px2 - 10 - tw >= 4) ? px2 - 10 - tw : px2 + 10
+                ctx.lineWidth   = 3
+                ctx.strokeStyle = "#e6ffffff"
+                ctx.strokeText(p.name, lx, py2 + 4)
+                ctx.fillStyle = "#212121"
+                ctx.fillText(p.name, lx, py2 + 4)
+            }
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
