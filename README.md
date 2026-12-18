@@ -29,6 +29,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML and GeoJSON files i
 ### Export
 - **Choice of file type** — export to GPX, KML or GeoJSON via a "File type" selector
 - **Feature checklist** — choose which features to export; tick All or None at once
+- **Export Feature… in QField's feature menu** — with a feature open in QField, its ⋮ menu gets an **Export Feature…** entry that opens the Export view with just that feature ticked and the file named after it (point and line layers)
 - **Label field** — pick which layer field is used as the checklist label
 - **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen format; a project-root fallback is tried automatically if the format-specific sub-folder does not exist
 - **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same
@@ -90,6 +91,8 @@ Tap **Export** at the top of the dialog.
    - **Copy to folder…** (desktop) — asks for a folder and puts a copy there
 
    If you open the share sheet or folder picker by mistake, press Back. The file stays in the project folder.
+
+To export a single feature, open it in QField (tap it on the map), tap the ⋮ button in the feature form and choose **Export Feature…**. The Export view opens with that feature ticked (at the top of the list) and the file name set from the feature's name; pick the file type and tap **Save to project**, **Share…** or **Save to folder…**. QField has no official way for plugins to add to this menu, so if a QField update changes the menu the entry may not appear; everything else keeps working.
 
 ---
 

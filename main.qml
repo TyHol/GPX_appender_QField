@@ -87,6 +87,12 @@ Item {
 
     Component.onCompleted: {
         iface.addItemToPluginsToolbar(gpxButton)
+        _installFeatureMenuItem()
+    }
+
+    Component.onDestruction: {
+        // Take our entry out of QField's feature menu when the plugin unloads.
+        try { if (_featureMenu && _featureMenuItem) _featureMenu.removeItem(_featureMenuItem) } catch (e) {}
     }
 
     // React to a file picked via platformUtilities.getFile() (Browse…).
@@ -277,6 +283,117 @@ Item {
             refreshGpxFolder()
             gpxDialog.open()
         }
+    }
+
+    // ── "Export Feature…" in QField's feature menu ───────────────────────────
+    // QField has no plugin API for the menu behind a feature form's ⋮ button,
+    // so it is found by its layout: feature form (objectName "featureForm") →
+    // its navigation bar → the menu that starts with the cut/copy/paste row.
+    // If a QField update changes that, the entry simply doesn't appear.
+    property var _featureMenu:     null
+    property var _featureMenuItem: null
+    property int _featureMenuTries: 0
+
+    Component {
+        id: exportFeatureMenuItemComponent
+        MenuItem {
+            text: qsTr("Export Feature…")
+            icon.source: Qt.resolvedUrl("icon.svg")
+            font: Theme.defaultFont
+            height: 48
+            leftPadding: Theme.menuItemLeftPadding
+            onTriggered: plugin.exportFocusedFeature()
+        }
+    }
+
+    Timer {
+        id: featureMenuRetry
+        interval: 2000
+        onTriggered: plugin._installFeatureMenuItem()
+    }
+
+    // The navigation bar is a few levels down (inside a drawer in QField 4.x).
+    function _findNavigationBar(item, depth) {
+        var kids = (item && item.children) || []
+        for (var i = 0; i < kids.length; i++) {
+            var k = kids[i]
+            if (k && typeof k.moveClicked === "function" && k.extentController !== undefined) return k
+        }
+        if (depth <= 0) return null
+        for (var j = 0; j < kids.length; j++) {
+            var found = _findNavigationBar(kids[j], depth - 1)
+            if (found) return found
+        }
+        return null
+    }
+
+    function _findFeatureMenu() {
+        var bar = _findNavigationBar(iface.findItemByObjectName("featureForm"), 3)
+        if (bar) {
+            var data = bar.data || []
+            for (var j = 0; j < data.length; j++) {
+                var m = data[j]
+                if (!m || typeof m.insertItem !== "function" || typeof m.itemAt !== "function") continue
+                if (m.printTimer !== undefined) continue          // the atlas print menu
+                var first = m.count > 0 ? m.itemAt(0) : null
+                if (first && first.text === undefined) return m   // starts with the toolbar row
+            }
+        }
+        return null
+    }
+
+    function _installFeatureMenuItem() {
+        if (_featureMenuItem) return
+        var menu = null
+        try { menu = _findFeatureMenu() } catch (e) {}
+        if (!menu) {
+            if (++_featureMenuTries < 10) featureMenuRetry.restart()
+            else iface.logMessage("GPX Appender: feature menu not found; Export Feature… not added")
+            return
+        }
+        var item = exportFeatureMenuItemComponent.createObject(plugin)
+        menu.insertItem(Math.max(0, menu.count - 1), item)   // just above Delete Feature
+        _featureMenu = menu
+        _featureMenuItem = item
+    }
+
+    // Open the Export view with only the feature shown in the feature form
+    // ticked, ready to save or share.
+    function exportFocusedFeature() {
+        var form    = iface.findItemByObjectName("featureForm")
+        var sel     = form ? form.selection : null
+        var layer   = sel ? sel.focusedLayer : null
+        var feature = sel ? sel.focusedFeature : null
+        if (!layer || !feature) { mainWindow.displayToast(qsTr("No feature selected")); return }
+        var gt = layer.geometryType ? layer.geometryType() : -1
+        if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line) {
+            mainWindow.displayToast(qsTr("Only point and line features can be exported"))
+            return
+        }
+
+        _isExportMode = true
+        _lastExportedPath = ""
+        exportStatusLabel.text = ""
+        exportProgressBar.visible = false
+        refreshLayersForExport()
+        var idx = exportLayerSelector.model.indexOf(layer.name)
+        if (idx < 0) { mainWindow.displayToast(qsTr("Layer not found: %1").arg(layer.name)); return }
+        exportLayerSelector.currentIndex = idx      // reloads the checklist
+        loadExportFeatures()
+
+        // Tick only this feature and move it to the top of the list.
+        var fid = Number(feature.id)
+        for (var i = exportFeaturesModel.count - 1; i >= 0; i--)
+            exportFeaturesModel.setProperty(i, "checked", exportFeaturesModel.get(i).fid === fid)
+        for (var k = 0; k < exportFeaturesModel.count; k++) {
+            if (exportFeaturesModel.get(k).fid === fid) { exportFeaturesModel.move(k, 0, 1); break }
+        }
+
+        var name = ""
+        try { name = FeatureUtils.displayName(layer, feature) } catch (e) {}
+        name = String(name || "").trim() || (layer.name + "_" + fid)
+        exportFilenameField.text = name.replace(/[\\/:*?"<>|]/g, "_")
+        gpxDialog.open()
     }
 
     // ── Show on map: drawn on QField's map canvas ────────────────────────────
@@ -1652,7 +1769,7 @@ Item {
             }
 
             try { wkt = f.geometry.asWkt ? f.geometry.asWkt() : "" } catch(e) {}
-            exportFeaturesModel.append({ wkt: wkt, label: label, checked: true })
+            exportFeaturesModel.append({ fid: Number(f.id), wkt: wkt, label: label, checked: true })
         }
     }
 
@@ -1698,20 +1815,20 @@ Item {
         doExport(layer, gt, lCrs, wgs84, destPath, fallbackPath, fmt)
     }
     function doExport(layer, gt, lCrs, wgs84, destPath, fallbackPath, fmt) {
-        // ── Build WKT filter from checklist ───────────────────────────────────
-        // exportFeaturesModel contains { wkt, label, checked } for every feature.
-        // If everything is checked (or model is empty) → export all.
-        // If any box is unchecked → export only checked WKTs.
-        var checkedWkts = {}
+        // ── Build the filter from the checklist ───────────────────────────────
+        // exportFeaturesModel contains { fid, wkt, label, checked } for every
+        // feature. If everything is checked (or model is empty) → export all;
+        // otherwise only the checked feature ids.
+        var checkedFids = {}
         var anyUnchecked = false
         for (var mi = 0; mi < exportFeaturesModel.count; mi++) {
             var item = exportFeaturesModel.get(mi)
-            if (item.checked) checkedWkts[item.wkt] = true
+            if (item.checked) checkedFids[item.fid] = true
             else              anyUnchecked = true
         }
-        var useFilter = anyUnchecked && Object.keys(checkedWkts).length > 0
+        var useFilter = anyUnchecked && Object.keys(checkedFids).length > 0
 
-        if (anyUnchecked && Object.keys(checkedWkts).length === 0) {
+        if (anyUnchecked && Object.keys(checkedFids).length === 0) {
             exportStatusLabel.text = qsTr("No features ticked — tick at least one to export.")
             exportProgressBar.visible = false
             return
@@ -1733,9 +1850,7 @@ Item {
         var featureList = []
         if (useFilter) {
             for (var fi = 0; fi < allFeatures.length; fi++) {
-                var wktF = ""
-                try { wktF = allFeatures[fi].geometry.asWkt ? allFeatures[fi].geometry.asWkt() : "" } catch(e) {}
-                if (checkedWkts[wktF]) featureList.push(allFeatures[fi])
+                if (checkedFids[Number(allFeatures[fi].id)]) featureList.push(allFeatures[fi])
             }
         } else {
             featureList = allFeatures
