@@ -42,12 +42,29 @@ Item {
             || (_fileHasLines && lineLayerSelector.currentIndex > 0))
 
     // ── Multi-format import/export support ───────────────────────────────────
-    // _importedFormat: "gpx" | "kml" | "geojson" — detected from the loaded
-    // file's extension (or content, for pasted text) and used to pick the
-    // right parser / field-mapping source list.
+    // _importedFormat: "gpx" | "kml" | "geojson" | "csv" — detected from the
+    // loaded file's extension (or content, for pasted text) and used to pick
+    // the right parser / field-mapping source list. GeoPackage, KMZ,
+    // Shapefile and MapInfo files are read with GDAL and converted to GeoJSON
+    // (see loadOgrFile), so they go through the GeoJSON path.
     property string _importedFormat:      "gpx"
+    property string _convertedFrom:       ""    // e.g. "GeoPackage" when the Content tab holds converted GeoJSON
     property var    _pointMappingSources: ["(ignore)"]  // sources offered for the point destination
     property var    _lineMappingSources:  ["(ignore)"]  // sources offered for the line destination
+    property var    _csvParsed:           null  // { text, value } — parseCsv() cache
+    property var    _csvFeatures:         null  // { text, value } — parseCsvFeatures() cache
+
+    // Reading GeoPackage / KMZ / Shapefile / MapInfo needs QField 4.0+.
+    readonly property bool _canReadOgr: typeof LayerUtils.loadVectorLayer === "function"
+                                        && typeof LayerUtils.createFeatureIterator === "function"
+    // File types listed from the project folder.
+    readonly property var _importNameFilters: {
+        var exts = ["gpx", "kml", "geojson", "json", "csv"]
+        if (_canReadOgr) exts = exts.concat(["kmz", "gpkg", "shp", "tab", "zip"])
+        var out = []
+        for (var i = 0; i < exts.length; i++) out.push("*." + exts[i], "*." + exts[i].toUpperCase())
+        return out
+    }
 
     // ── Device file picker (Browse…) ─────────────────────────────────────────
     // Holds the in-flight resource source while platformUtilities.getFile() is
@@ -67,7 +84,13 @@ Item {
         try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomExport) } catch (e) { return false }
     }
     readonly property bool _canExport: exportLayerSelector.currentIndex >= 0
+                                       && exportFormatSelector.currentIndex >= 0
                                        && exportFilenameField.text.trim() !== ""
+    // Formats written by QGIS itself (LayerUtils.saveVectorLayerAs, QField
+    // 4.2+): they keep the layer's CRS and every attribute, and take polygons.
+    readonly property bool _hasQgisWriter: typeof LayerUtils.saveVectorLayerAs === "function"
+    readonly property var  _qgisWriterDrivers: ({ "KMZ": "LIBKML", "GeoPackage": "GPKG",
+                                                  "Shapefile": "ESRI Shapefile", "MapInfo": "MapInfo File" })
 
     // ── Show on map ──────────────────────────────────────────────────────────
     // The loaded file's points and lines drawn over the map without importing
@@ -140,7 +163,7 @@ Item {
     // FolderListModel, so showDirs:true gives us dirs alongside matching files.
     FolderListModel {
         id: gpxRootScanModel
-        nameFilters: ["*.gpx", "*.GPX", "*.kml", "*.KML", "*.geojson", "*.GEOJSON", "*.json", "*.JSON"]
+        nameFilters: plugin._importNameFilters
         showDirs:   true
         showFiles:  true
         showHidden: false
@@ -167,7 +190,7 @@ Item {
     // ── Scan one sub-directory at a time ──────────────────────────────────────
     FolderListModel {
         id: gpxSubdirScanModel
-        nameFilters: ["*.gpx", "*.GPX", "*.kml", "*.KML", "*.geojson", "*.GEOJSON", "*.json", "*.JSON"]
+        nameFilters: plugin._importNameFilters
         showDirs:   false
         showHidden: false
         onStatusChanged: {
@@ -204,7 +227,7 @@ Item {
     }
 
     // ── Feature checklist for selective export ────────────────────────────────
-    // items: { wkt: string, label: string, checked: bool }
+    // items: { fid: number, label: string, checked: bool }
     ListModel { id: exportFeaturesModel }
 
     // ── Field-mapping state, one model per destination ───────────────────────
@@ -273,6 +296,7 @@ Item {
             _isExportMode = false
             refreshLayers()
             fileLabel.text = qsTr("No file selected")
+            _convertedFrom = ""
             gpxTextArea.text = ""
             _fileHasPoints = false
             _fileHasLines  = false
@@ -366,7 +390,8 @@ Item {
         var feature = sel ? sel.focusedFeature : null
         if (!layer || !feature) { mainWindow.displayToast(qsTr("No feature selected")); return }
         var gt = layer.geometryType ? layer.geometryType() : -1
-        if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line) {
+        if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line
+                && !(gt === Qgis.GeometryType.Polygon && _hasQgisWriter)) {
             mainWindow.displayToast(qsTr("Only point and line features can be exported"))
             return
         }
@@ -462,7 +487,7 @@ Item {
     Dialog {
         id: gpxDialog
         parent: mainWindow.contentItem
-        title: qsTr("GPX Appender v0.4.0")
+        title: qsTr("GPX Appender v0.5.0")
         standardButtons: Dialog.Close
         closePolicy: Popup.CloseOnEscape
 
@@ -478,10 +503,11 @@ Item {
         // FileDialog lives here (non-visual, accessible from all tabs)
         FileDialog {
             id: gpxFileDialog
-            title: qsTr("Select a GPX, KML or GeoJSON file")
-            nameFilters: ["GPX/KML/GeoJSON files (*.gpx *.kml *.geojson *.json)",
-                           "GPX files (*.gpx)", "KML files (*.kml)",
-                           "GeoJSON files (*.geojson *.json)", "All files (*)"]
+            title: qsTr("Select a file to import")
+            nameFilters: [qsTr("Supported files (*.gpx *.kml *.kmz *.geojson *.json *.csv *.gpkg *.shp *.tab *.zip)"),
+                           "GPX (*.gpx)", "KML / KMZ (*.kml *.kmz)", "GeoJSON (*.geojson *.json)",
+                           "CSV (*.csv)", "GeoPackage (*.gpkg)",
+                           qsTr("Shapefile / MapInfo (*.shp *.tab *.zip)"), qsTr("All files (*)")]
             onAccepted: {
                 var url  = gpxFileDialog.selectedFile.toString()
                 var path = url.replace(/^file:\/\/\/(?=[a-zA-Z]:)/, "").replace(/^file:\/\//, "")
@@ -621,7 +647,7 @@ Item {
                         textRole: "displayName"
                         enabled: gpxFilesModel.count > 0
                         displayText: gpxFilesModel.count > 0 ? currentText
-                                                             : qsTr("(no GPX/KML/GeoJSON files found)")
+                                                             : qsTr("(no supported files found)")
                         onActivated: {
                             if (currentIndex >= 0 && currentIndex < gpxFilesModel.count) {
                                 var fp = gpxFilesModel.get(currentIndex).filePath
@@ -671,6 +697,7 @@ Item {
                         font: Theme.tipFont; color: Theme.secondaryTextColor
                         wrapMode: Text.Wrap; opacity: 0.7
                         text: qsTr("Browse… can open files from anywhere on the device, e.g. Downloads, SD card or cloud storage.")
+                              + (_canReadOgr ? " " + qsTr("A Shapefile or MapInfo file is several files: zip them and pick the .zip.") : "")
                     }
                     Button {
                         Layout.fillWidth: true
@@ -686,6 +713,7 @@ Item {
                                 progressBar.visible = false
                                 if (gpxTextArea.text.trim().length > 0) {
                                     _loadedName = qsTr("Pasted text")
+                                    _convertedFrom = ""
                                     gpxTextArea.cursorPosition = 0
                                     _importedFormat = detectFormatFromContent(gpxTextArea.text)
                                     onFileLoaded(gpxTextArea.text)
@@ -703,8 +731,11 @@ Item {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("GPX content — paste or edit below:")
+                        text: _convertedFrom !== ""
+                              ? qsTr("Converted from %1 to GeoJSON (WGS 84) — edit below if needed:").arg(_convertedFrom)
+                              : qsTr("File content — paste or edit below:")
                         font: Theme.tipFont; color: Theme.secondaryTextColor
+                        wrapMode: Text.Wrap
                     }
                     // Full-width divider line
                     Rectangle {
@@ -854,6 +885,7 @@ Item {
                     model: []
                     font: Theme.defaultFont
                     onCurrentTextChanged: {
+                        updateExportFormats()
                         updateExportLabelSelector()
                         loadExportFeatures()
                         if (exportFilenameField.text.trim() === "" && currentText !== "")
@@ -927,9 +959,15 @@ Item {
                         id: exportFormatSelector
                         Layout.fillWidth: true
                         font: Theme.defaultFont
-                        model: ["GPX", "KML", "GeoJSON"]
-                        currentIndex: 0
+                        model: []   // set per layer — see updateExportFormats()
                     }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    font: Theme.tipFont; color: Theme.secondaryTextColor
+                    wrapMode: Text.Wrap; opacity: 0.7
+                    text: exportFormatHint(exportFormatSelector.currentText)
                 }
 
                 // ── File name ─────────────────────────────────────────────────
@@ -1082,14 +1120,28 @@ Item {
         var parts = cleanPath.split("/").filter(function(s) { return s !== "" })
         // Unknown extension (e.g. "track.xml" from a browser download): the
         // format is sniffed from the content once it has been read.
-        var knownExt = /\.(gpx|kml|geojson|json)$/i.test(cleanPath)
+        var knownExt = /\.(gpx|kml|geojson|json|csv)$/i.test(cleanPath)
         _importedFormat = detectFormat(path)
+        _convertedFrom  = ""
         _importedFileName   = parts.length > 0
-            ? parts[parts.length - 1].replace(/\.(gpx|kml|geojson|json)$/i, "") : ""
+            ? parts[parts.length - 1].replace(/\.zip$/i, "")
+                                     .replace(/\.(gpx|kml|kmz|geojson|json|csv|gpkg|shp|tab)$/i, "") : ""
         _importedFolderName = (!isPickedCopy && parts.length > 1) ? parts[parts.length - 2] : ""
 
         fileLabel.text = FileUtils.fileName(path)
         _loadedName = fileLabel.text
+
+        // GeoPackage, KMZ, Shapefile, MapInfo, zip: binary, read with GDAL.
+        if (ogrSourceLabel(path) !== "") {
+            if (_canReadOgr) {
+                loadOgrFile(path, isPickedCopy)
+            } else {
+                statusLabel.text = qsTr("Reading %1 files needs QField 4.0 or later.").arg(ogrSourceLabel(path))
+                if (isPickedCopy) { try { platformUtilities.rmFile(path) } catch (e0) {} }
+            }
+            return
+        }
+
         statusLabel.text = qsTr("Reading file…")
         progressBar.indeterminate = true
         progressBar.visible = true
@@ -1111,8 +1163,9 @@ Item {
             var text  = ""
             var asStr = String(raw)
             var looksValid = function(t) {
-                var c = t.trim().charAt(0)
-                if (!knownExt) return c === "<" || c === "{" || c === "["
+                var s = t.trim(), c = s.charAt(0)
+                if (!knownExt) return c === "<" || c === "{" || c === "[" || looksLikeCsv(s)
+                if (_importedFormat === "csv") return s.length > 0
                 return _importedFormat === "geojson" ? (c === "{" || c === "[") : c === "<"
             }
             if (asStr && looksValid(asStr)) {
@@ -1143,8 +1196,207 @@ Item {
         progressBar.visible = false
     }
 
+    // ── GeoPackage / KMZ / Shapefile / MapInfo (via GDAL) ────────────────────
+    // Which GDAL-read format a path is ("" for the text formats).
+    function ogrSourceLabel(path) {
+        var p = String(path).toLowerCase()
+        if (/\.gpkg$/.test(p))        return "GeoPackage"
+        if (/\.kmz$/.test(p))         return "KMZ"
+        if (/\.shp(\.zip)?$/.test(p)) return "Shapefile"
+        if (/\.tab(\.zip)?$/.test(p)) return "MapInfo"
+        if (/\.zip$/.test(p))         return qsTr("zip file")
+        return ""
+    }
+
+    // Read the file with GDAL, convert its points and lines to GeoJSON in
+    // WGS 84 and load that like a GeoJSON file — so the Content tab, Field
+    // Map, Show on map and import all work as for the text formats.
+    // Polygons are skipped (only point and line layers are import targets).
+    function loadOgrFile(path, isPickedCopy) {
+        statusLabel.text = qsTr("Reading file…")
+        progressBar.indeterminate = true
+        progressBar.visible = true
+        var label = ogrSourceLabel(path)
+        var readPath = path
+        if (isPickedCopy) {
+            // A unique name, so GDAL never reuses a handle it still holds
+            // for an earlier copy with the same name.
+            var unique = _pickerTempDir() + Date.now() + "_" + FileUtils.fileName(path)
+            try { if (platformUtilities.renameFile(path, unique, true)) readPath = unique } catch (e0) {}
+        }
+        var res = null
+        try { res = readOgrDataset(readPath) } catch (e) { res = { error: String(e) } }
+        if (isPickedCopy) { try { platformUtilities.rmFile(readPath) } catch (e2) {} }
+        progressBar.indeterminate = false
+        progressBar.visible = false
+
+        if (!res || res.error || res.features.length === 0) {
+            // Don't leave the previous file's content loaded under this name.
+            gpxTextArea.text = ""
+            _fileHasPoints = false
+            _fileHasLines  = false
+            pointMappingModel.clear()
+            lineMappingModel.clear()
+        }
+        if (!res || res.error) {
+            statusLabel.text = qsTr("Could not read %1: %2").arg(fileLabel.text).arg(res ? res.error : "")
+            return
+        }
+        if (res.features.length === 0) {
+            statusLabel.text = res.polygons > 0
+                ? qsTr("%1 only has polygons — only points and lines can be imported.").arg(fileLabel.text)
+                : qsTr("No points or lines found in %1.").arg(fileLabel.text)
+            return
+        }
+        // One feature per line keeps the Content tab quick to lay out.
+        var text = '{"type":"FeatureCollection","features":[\n'
+                 + res.features.map(function(f) { return JSON.stringify(f) }).join(",\n")
+                 + '\n]}\n'
+        _convertedFrom  = label
+        _importedFormat = "geojson"
+        gpxTextArea.text = text
+        Qt.callLater(function() { gpxTextArea.cursorPosition = 0 })
+        onFileLoaded(text)
+        var notes = []
+        if (res.layers > 1)   notes.push(qsTr("Read from %1 layers.").arg(res.layers))
+        if (res.polygons > 0) notes.push(qsTr("%1 polygon(s) skipped — only points and lines can be imported.").arg(res.polygons))
+        if (notes.length > 0) statusLabel.text += "\n" + notes.join("\n")
+    }
+
+    // Every layer of a GDAL dataset → { features: [GeoJSON features in WGS 84],
+    // layers, polygons, error }. A .zip is opened through /vsizip/ (its files
+    // must sit at the top level of the zip).
+    function readOgrDataset(path) {
+        var uri   = /\.zip$/i.test(path) ? "/vsizip/" + path : path
+        var wgs84 = CoordinateReferenceSystemUtils.wgs84Crs()
+        var out   = { features: [], layers: 0, polygons: 0, error: "" }
+        var round = function(v, f) { return Math.round(v * f) / f }
+        var id = 0
+        for (; id < 100; id++) {
+            var layer = LayerUtils.loadVectorLayer(uri + "|layerid=" + id, "gpx_appender_read", "ogr")
+            if (!layer) break
+            var valid = typeof layer.isValid === "function" ? layer.isValid() : layer.isValid
+            if (!valid) { try { layer.deleteLater() } catch (e0) {} break }
+            var names = []
+            try { names = (layer.fields.names || []).slice() } catch (e1) {}
+            // KMZ (LIBKML) adds its own KML element fields; keep Name/description.
+            if (/\.kmz$/i.test(path))
+                names = names.filter(function(n) { return kmlInternalFields.indexOf(n) === -1 })
+            // A GPX inside a zip also lists every track/route vertex as a point layer.
+            if (names.indexOf("track_seg_point_id") !== -1 || names.indexOf("route_point_id") !== -1) {
+                try { layer.deleteLater() } catch (e2) {}
+                continue
+            }
+            var crs = layer.crs
+            var reproject = !(crs && crs.authid === "EPSG:4326")
+            var toCoords = function(v) {
+                var x = v.x, y = v.y, z = v.z
+                if (reproject) {
+                    var src = z !== null ? GeometryUtils.point(x, y, z) : GeometryUtils.point(x, y)
+                    var dst = GeometryUtils.reprojectPoint(src, crs, wgs84)
+                    x = dst.x; y = dst.y
+                    if (z !== null) z = dst.z
+                }
+                var c = [round(x, 1e7), round(y, 1e7)]
+                if (z !== null && isFinite(z)) c.push(round(z, 100))
+                return c
+            }
+            var before = out.features.length
+            var it = LayerUtils.createFeatureIterator(layer)
+            while (it.hasNext()) {
+                var f = it.next()
+                var g = null
+                try { g = parseWktGeometry(f.geometry.asWkt()) } catch (e3) {}
+                if (!g || g.parts.length === 0) continue
+                if (g.kind === "polygon") { out.polygons++; continue }
+                var geometry
+                if (g.kind === "point") {
+                    var pts = g.parts.map(function(part) { return toCoords(part[0]) })
+                    geometry = pts.length === 1 ? { type: "Point", coordinates: pts[0] }
+                                                : { type: "MultiPoint", coordinates: pts }
+                } else {
+                    var lines = g.parts.filter(function(part) { return part.length >= 2 })
+                                       .map(function(part) { return part.map(toCoords) })
+                    if (lines.length === 0) continue
+                    geometry = lines.length === 1 ? { type: "LineString", coordinates: lines[0] }
+                                                  : { type: "MultiLineString", coordinates: lines }
+                }
+                var props = {}
+                for (var k = 0; k < names.length; k++) {
+                    var val = null
+                    try { val = f.attribute(names[k]) } catch (e4) {}
+                    props[names[k]] = _jsonValue(val)
+                }
+                out.features.push({ type: "Feature", properties: props, geometry: geometry })
+            }
+            it.close()
+            if (out.features.length > before) out.layers++
+            try { layer.deleteLater() } catch (e5) {}
+        }
+        if (id === 0) out.error = qsTr("GDAL could not open it.")
+        return out
+    }
+
+    readonly property var kmlInternalFields: ["id", "timestamp", "begin", "end", "altitudeMode", "tessellate",
+                                              "extrude", "visibility", "drawOrder", "icon", "snippet"]
+
+    // An attribute value as plain JSON (dates as ISO 8601 text).
+    function _jsonValue(v) {
+        if (v === null || v === undefined) return null
+        var t = typeof v
+        if (t === "number")  return isFinite(v) ? v : null
+        if (t === "string" || t === "boolean") return v
+        if (v instanceof Date) {
+            if (isNaN(v.getTime())) return null
+            var midnight = v.getHours() === 0 && v.getMinutes() === 0 && v.getSeconds() === 0 && v.getMilliseconds() === 0
+            return midnight ? Qt.formatDate(v, "yyyy-MM-dd") : v.toISOString()
+        }
+        return String(v)
+    }
+
+    // Vertices of a WKT geometry: { kind: "point" | "line" | "polygon",
+    // parts: [[{x, y, z}, …], …] } (z is null without Z), or null when it
+    // can't be read. Multi-geometries give one part per member; points give
+    // one single-vertex part each. Accepts QGIS's "PointZ (…)" and EWKT.
+    function parseWktGeometry(wkt) {
+        var s = String(wkt || "").trim().replace(/^SRID=\d+;/i, "")
+        var open = s.indexOf("(")
+        if (open < 0) return null
+        var head = s.substring(0, open).replace(/\s+/g, "").toUpperCase()
+        var dim  = /ZM$/.test(head) ? "ZM" : /Z$/.test(head) ? "Z" : /M$/.test(head) ? "M" : ""
+        var type = head.substring(0, head.length - dim.length)
+        var kind = /POINT$/.test(type) ? "point"
+                 : /(POLYGON|SURFACE|^TRIANGLE|^TIN)$/.test(type) ? "polygon"
+                 : /(LINESTRING|CURVE|STRING)$/.test(type) ? "line" : ""
+        if (!kind) return null
+        var parts = []
+        var re = /\(([^()]*)\)/g, m
+        while ((m = re.exec(s)) !== null) {
+            var verts = []
+            var tuples = m[1].split(",")
+            for (var i = 0; i < tuples.length; i++) {
+                var c = tuples[i].trim().split(/\s+/)
+                if (c.length < 2) continue
+                var x = parseFloat(c[0]), y = parseFloat(c[1])
+                if (!isFinite(x) || !isFinite(y)) continue
+                var z = (dim !== "M" && c.length >= 3) ? parseFloat(c[2]) : NaN
+                verts.push({ x: x, y: y, z: isFinite(z) ? z : null })
+            }
+            if (verts.length === 0) continue
+            if (kind === "point") { for (var v = 0; v < verts.length; v++) parts.push([verts[v]]) }
+            else parts.push(verts)
+        }
+        if (type === "COMPOUNDCURVE" && parts.length > 1)
+            parts = [Array.prototype.concat.apply([], parts)]
+        return { kind: kind, parts: parts }
+    }
+
     // Determine which geometry kinds a loaded file contains, format-aware.
     function detectContentTypes(content) {
+        if (_importedFormat === "csv") {
+            var cf = parseCsvFeatures(content)
+            return { hasLines: cf.lines.length > 0, hasWaypoints: cf.points.length > 0 }
+        }
         if (_importedFormat === "kml") {
             return {
                 hasLines:     content.indexOf("<LineString") !== -1,
@@ -1221,7 +1473,11 @@ Item {
     // current format / loaded content.
     function getFieldMappingSources(content, kind) {
         var sources = ["(ignore)"]
-        if (_importedFormat === "kml") {
+        if (_importedFormat === "csv") {
+            var csv  = parseCsv(content)
+            var cols = csvGeometryColumns(csv.header)
+            sources = sources.concat(csv.header.filter(function(h, i) { return h !== "" && i !== cols.wkt }))
+        } else if (_importedFormat === "kml") {
             sources = sources.concat(["name", "description"])
             sources = sources.concat(extractKmlDataNames(content))
         } else if (_importedFormat === "geojson") {
@@ -1244,6 +1500,9 @@ Item {
     // source tag from `sources` (or "(ignore)" if no match).
     function autoMatchTagForField(fieldName, sources) {
         var fn = fieldName.toLowerCase()
+        // Never fill a layer's own feature ids from the file (an import of an
+        // exported GeoPackage/CSV would duplicate them); map them by hand if needed.
+        if (fn === "fid" || fn === "ogc_fid" || fn === "uuid") return "(ignore)"
 
         // Direct case-insensitive match against whatever sources are available —
         // covers GeoJSON properties and KML ExtendedData fields, which are
@@ -1401,6 +1660,7 @@ Item {
     // Points in the loaded content, in WGS 84: [{lat, lon, ele, name, …}].
     // Used by import and Show on map.
     function parseFilePoints(content) {
+        if (_importedFormat === "csv")     return parseCsvFeatures(content).points
         if (_importedFormat === "kml")     return parseKmlPoints(content)
         if (_importedFormat === "geojson") return parseGeoJsonPoints(parseGeoJson(content))
         // Only standalone waypoints become points; track/route vertices
@@ -1411,6 +1671,7 @@ Item {
     // Lines in the loaded content, in WGS 84:
     // [{ points: [{lat, lon, ele, …}], attrs: {name, …} }]. Used by import and Show on map.
     function parseFileLines(content) {
+        if (_importedFormat === "csv")     return parseCsvFeatures(content).lines
         if (_importedFormat === "kml")     return parseKmlLines(content)
         if (_importedFormat === "geojson") return parseGeoJsonLines(parseGeoJson(content))
         // Each track segment becomes one line carrying its parent <trk>'s
@@ -1700,7 +1961,8 @@ Item {
             var layer = layers[id]
             if (!layer) continue
             var gt = layer.geometryType ? layer.geometryType() : -1
-            if (gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line)
+            if (gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line
+                    || (gt === Qgis.GeometryType.Polygon && _hasQgisWriter))
                 names.push(layer.name)
         }
         names.sort()
@@ -1708,6 +1970,38 @@ Item {
         exportLayerSelector.currentIndex = names.length > 0 ? 0 : -1
         updateExportLabelSelector()
         loadExportFeatures()
+    }
+
+    // File types offered for the export layer: the plugin's own writers
+    // (WGS 84; points and lines) plus, on QField 4.2+, formats written by
+    // QGIS, which keep the layer's CRS and also take polygons.
+    function updateExportFormats() {
+        var layerName = exportLayerSelector.currentText
+        var layer = layerName ? qgisProject.mapLayersByName(layerName)[0] : null
+        var gt = (layer && layer.geometryType) ? layer.geometryType() : -1
+        var pointOrLine = gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line
+        var list = []
+        if (pointOrLine) list.push("GPX", "KML")
+        if (_hasQgisWriter) list.push("KMZ")
+        if (pointOrLine) list.push("GeoJSON", "CSV")
+        if (_hasQgisWriter) list.push("GeoPackage", "Shapefile", "MapInfo")
+        var previous = exportFormatSelector.currentText
+        exportFormatSelector.model = list
+        var idx = list.indexOf(previous)
+        exportFormatSelector.currentIndex = idx >= 0 ? idx : (list.length > 0 ? 0 : -1)
+    }
+
+    function exportFormatHint(fmt) {
+        if (fmt === "CSV")
+            return qsTr("Every attribute plus WGS 84 coordinates: latitude/longitude for points, WKT for lines. Opens in Excel, Google Sheets and QGIS.")
+        if (fmt === "KMZ")
+            return qsTr("Zipped KML (Google Earth) with every attribute.")
+        if (fmt === "GeoPackage")
+            return qsTr("Keeps the layer's coordinate system and every attribute.")
+        if (fmt === "Shapefile" || fmt === "MapInfo")
+            return qsTr("Keeps the layer's coordinate system. Saved as several files")
+                   + (_isMobile && _canSendFile ? qsTr("; Share… sends them together as one .zip.") : ".")
+        return ""
     }
 
     // Populate the label-field selector for the current export layer
@@ -1748,7 +2042,6 @@ Item {
 
         for (var i = 0; i < features.length; i++) {
             var f   = features[i]
-            var wkt = ""
             var label = qsTr("Feature %1").arg(i + 1)
 
             if (useAuto) {
@@ -1768,16 +2061,15 @@ Item {
                 } catch(e) {}
             }
 
-            try { wkt = f.geometry.asWkt ? f.geometry.asWkt() : "" } catch(e) {}
-            exportFeaturesModel.append({ fid: Number(f.id), wkt: wkt, label: label, checked: true })
+            exportFeaturesModel.append({ fid: Number(f.id), label: label, checked: true })
         }
     }
 
     // Map an export format name to its file extension.
     function extForFormat(fmt) {
-        if (fmt === "KML")     return ".kml"
-        if (fmt === "GeoJSON") return ".geojson"
-        return ".gpx"
+        var exts = { "KML": ".kml", "KMZ": ".kmz", "GeoJSON": ".geojson", "CSV": ".csv",
+                     "GeoPackage": ".gpkg", "Shapefile": ".shp", "MapInfo": ".tab" }
+        return exts[fmt] || ".gpx"
     }
 
     // action: "save" (project folder only), "send" (then the share sheet) or
@@ -1789,17 +2081,21 @@ Item {
         var layer = qgisProject.mapLayersByName(layerName)[0]
         if (!layer) { exportStatusLabel.text = qsTr("Layer not found."); return }
 
-        var fmt = exportFormatSelector.currentText   // "GPX" | "KML" | "GeoJSON"
+        var fmt = exportFormatSelector.currentText   // see updateExportFormats()
+        if (!fmt) { exportStatusLabel.text = qsTr("Choose a file type."); return }
         var ext = extForFormat(fmt)
         var rawName = exportFilenameField.text.trim()
         if (!rawName) { exportStatusLabel.text = qsTr("Enter a file name."); return }
 
-        // Save to <project>/GPX/ (GPX) or <project>/KML/ (KML); GeoJSON goes to
-        // the project root, which is also the fallback when the sub-folder
-        // doesn't exist.
+        // Save to <project>/GPX/ (GPX), <project>/KML/ (KML, KMZ) or
+        // <project>/Exports/ (CSV, GeoPackage, Shapefile, MapInfo); GeoJSON
+        // goes to the project root, which is also the fallback.
         var projDir      = qgisProject.homePath
-        var safeName     = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\.(gpx|kml|geojson|json)$/i, "") + ext
-        var subDir       = (fmt === "GPX") ? "GPX" : (fmt === "KML") ? "KML" : ""
+        var safeName     = rawName.replace(/[\\/:*?"<>|]/g, "_")
+                                  .replace(/\.(gpx|kml|kmz|geojson|json|csv|gpkg|shp|tab)$/i, "") + ext
+        var subDir       = (fmt === "GPX") ? "GPX"
+                         : (fmt === "KML" || fmt === "KMZ") ? "KML"
+                         : (fmt === "GeoJSON") ? "" : "Exports"
         var destPath     = subDir !== "" ? (projDir + "/" + subDir + "/" + safeName) : (projDir + "/" + safeName)
         var fallbackPath = projDir + "/" + safeName
 
@@ -1834,6 +2130,35 @@ Item {
             return
         }
 
+        // ── Formats written by QGIS (GDAL) ────────────────────────────────────
+        if (_qgisWriterDrivers[fmt] !== undefined) {
+            if (exportFeaturesModel.count === 0) {
+                exportStatusLabel.text = qsTr("No features found in layer.")
+                exportProgressBar.visible = false
+                return
+            }
+            var ids = useFilter ? Object.keys(checkedFids) : null
+            var written = ""
+            try {
+                written = LayerUtils.saveVectorLayerAs(layer, destPath, _qgisWriterDrivers[fmt],
+                                                       ids ? "$id IN (" + ids.join(",") + ")" : "") || ""
+            } catch (we) {
+                iface.logMessage("GPX Appender: " + fmt + " export failed: " + we)
+            }
+            exportProgressBar.indeterminate = false
+            exportProgressBar.value = 1
+            if (!written) {
+                exportProgressBar.visible = false
+                exportStatusLabel.text = qsTr("Could not write the %1 file.").arg(fmt)
+                return
+            }
+            var n = ids ? ids.length : exportFeaturesModel.count
+            _lastExportedPath = written
+            exportStatusLabel.text = qsTr("Exported %1 feature(s) to:\n%2").arg(n).arg(written)
+            _handOffExport(written, fmt, n)
+            return
+        }
+
         // ── Get all features (only reliable path in QField QML) ───────────────
         layer.selectAll()
         var allFeatures = null
@@ -1860,6 +2185,7 @@ Item {
         var result
         if (fmt === "KML")          result = buildKmlDocument(layer, gt, featureList, lCrs, wgs84)
         else if (fmt === "GeoJSON") result = buildGeoJsonDocument(layer, gt, featureList, lCrs, wgs84)
+        else if (fmt === "CSV")     result = buildCsvDocument(layer, gt, featureList, lCrs, wgs84)
         else                        result = buildGpxDocument(layer, gt, featureList, lCrs, wgs84)
 
         var exported = result.exported
@@ -1929,21 +2255,31 @@ Item {
             .replace(/"/g, "&quot;")
     }
 
-    // Build GPX child tags for well-known attribute fields
-    function buildAttributeTags(feature, fields, indent) {
+    // Build GPX child tags for well-known attribute fields (in GPX 1.1 order).
+    // fallbackName (the feature's display name) is used when no name field.
+    function buildAttributeTags(feature, fields, indent, fallbackName) {
         var tagMap = [
             { fields: ["name","label"],                          tag: "name"  },
-            { fields: ["desc","description","notes"],            tag: "desc"  },
             { fields: ["cmt","comment","comments"],              tag: "cmt"   },
+            { fields: ["desc","description","notes"],            tag: "desc"  },
             { fields: ["sym","symbol"],                          tag: "sym"   },
             { fields: ["type","feature_type"],                   tag: "type"  },
         ]
         var out = ""
         for (var i = 0; i < tagMap.length; i++) {
             var val = findFieldValue(feature, fields, tagMap[i].fields)
+            if ((val === null || val === "") && tagMap[i].tag === "name") val = fallbackName || null
             if (val !== null && val !== "") out += indent + "<" + tagMap[i].tag + ">" + escapeXml(val) + "</" + tagMap[i].tag + ">\n"
         }
         return out
+    }
+
+    // The feature's name as QField shows it (the layer's display expression),
+    // or "" — used to name GPX/KML features of layers without a name field.
+    function featureDisplayName(layer, feature) {
+        var n = ""
+        try { n = FeatureUtils.displayName(layer, feature) } catch (e) {}
+        return String(n === null || n === undefined ? "" : n).trim()
     }
 
     function findFieldValue(feature, fields, candidates) {
@@ -1989,11 +2325,11 @@ Item {
                     var p = exportPointWgs84(feature, lCrs, wgs84)
                     xml += '  <wpt lat="' + p.lat + '" lon="' + p.lon + '">\n'
                     if (p.ele !== null) xml += '    <ele>' + p.ele.toFixed(3) + '</ele>\n'
-                    xml += buildAttributeTags(feature, layer.fields, "    ")
+                    xml += buildAttributeTags(feature, layer.fields, "    ", featureDisplayName(layer, feature))
                     xml += '  </wpt>\n'
                 } else {
                     xml += '  <trk>\n'
-                    xml += buildAttributeTags(feature, layer.fields, "    ")
+                    xml += buildAttributeTags(feature, layer.fields, "    ", featureDisplayName(layer, feature))
                     xml += '    <trkseg>\n'
                     var wktStr = ""
                     try { wktStr = feature.geometry.asWkt ? feature.geometry.asWkt() : "" } catch(e2) {}
@@ -2024,7 +2360,7 @@ Item {
             if (!feature) { skipped++; continue }
             try {
                 xml += '  <Placemark>\n'
-                xml += buildKmlNameDesc(feature, layer.fields)
+                xml += buildKmlNameDesc(feature, layer.fields, featureDisplayName(layer, feature))
                 xml += buildKmlExtendedDataOut(feature, layer.fields)
                 if (gt === Qgis.GeometryType.Point) {
                     var p = exportPointWgs84(feature, lCrs, wgs84)
@@ -2049,10 +2385,11 @@ Item {
         return { content: xml, exported: exported, skipped: skipped }
     }
 
-    // <name>/<description> from the same candidate fields used for GPX export.
-    function buildKmlNameDesc(feature, fields) {
+    // <name>/<description> from the same candidate fields used for GPX export;
+    // fallbackName (the display name) when there is no name field.
+    function buildKmlNameDesc(feature, fields, fallbackName) {
         var out = ""
-        var nameVal = findFieldValue(feature, fields, ["name","label"])
+        var nameVal = findFieldValue(feature, fields, ["name","label"]) || fallbackName || null
         var descVal = findFieldValue(feature, fields, ["desc","description","notes"])
         if (nameVal) out += '    <name>' + escapeXml(nameVal) + '</name>\n'
         if (descVal) out += '    <description>' + escapeXml(descVal) + '</description>\n'
@@ -2110,6 +2447,92 @@ Item {
         }
         var fc = { type: "FeatureCollection", features: features }
         return { content: JSON.stringify(fc, null, 2), exported: exported, skipped: skipped }
+    }
+
+    // Build a CSV: every attribute, then WGS 84 coordinates — latitude,
+    // longitude (and elevation) for points, a WKT column for lines. UTF-8 with
+    // a byte-order mark so Excel shows accented text correctly; CRLF rows.
+    function buildCsvDocument(layer, gt, featureList, lCrs, wgs84) {
+        var names   = (layer.fields.names || []).slice()
+        var isPoint = gt === Qgis.GeometryType.Point
+        var taken   = names.map(function(n) { return n.toLowerCase() })
+        var col     = function(n) { return taken.indexOf(n) === -1 ? n : "wgs84_" + n }
+        var rows = [], exported = 0, skipped = 0, anyEle = false
+        for (var i = 0; i < featureList.length; i++) {
+            var feature = featureList[i]
+            if (!feature) { skipped++; continue }
+            try {
+                var vals = names.map(function(n) {
+                    var v = null
+                    try { v = feature.attribute(n) } catch (e2) {}
+                    return csvValue(v)
+                })
+                var geo
+                if (isPoint) {
+                    var p = exportPointWgs84(feature, lCrs, wgs84)
+                    if (!isFinite(p.lat) || !isFinite(p.lon)) { skipped++; continue }
+                    if (p.ele !== null) anyEle = true
+                    geo = [String(p.lat), String(p.lon), p.ele]
+                } else {
+                    var wktStr = ""
+                    try { wktStr = feature.geometry.asWkt ? feature.geometry.asWkt() : "" } catch (e3) {}
+                    var lineWkt = wktLinesToWgs84(wktStr, lCrs, wgs84)
+                    if (!lineWkt) { skipped++; continue }
+                    geo = [lineWkt]
+                }
+                rows.push({ vals: vals, geo: geo })
+                exported++
+            } catch (e) { skipped++ }
+        }
+        var header = names.concat(isPoint ? [col("latitude"), col("longitude")].concat(anyEle ? [col("elevation")] : [])
+                                          : [col("wkt")])
+        var lines = [header.map(csvField).join(",")]
+        for (var r = 0; r < rows.length; r++) {
+            var g = rows[r].geo
+            var geoCells = isPoint ? [g[0], g[1]].concat(anyEle ? [g[2] === null ? "" : g[2].toFixed(3)] : []) : g
+            lines.push(rows[r].vals.concat(geoCells).map(csvField).join(","))
+        }
+        var content = String.fromCharCode(0xFEFF) + lines.join("\r\n") + "\r\n"
+        return { content: content, exported: exported, skipped: skipped }
+    }
+
+    // An attribute value as CSV text (dates as ISO 8601).
+    function csvValue(v) {
+        var j = _jsonValue(v)
+        return j === null ? "" : String(j)
+    }
+
+    // Quote a CSV cell when it holds a comma, quote, line break or edge spaces.
+    function csvField(s) {
+        s = String(s)
+        return /[",\r\n]|^\s|\s$/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s
+    }
+
+    // A line geometry's WKT reprojected to WGS 84 ("LINESTRING (lon lat, …)",
+    // or MULTILINESTRING for several parts; Z kept), or "" if not a line.
+    function wktLinesToWgs84(wkt, srcCrs, dstCrs) {
+        var g = parseWktGeometry(wkt)
+        if (!g || g.kind !== "line") return ""
+        var hasZ = false
+        var parts = []
+        for (var i = 0; i < g.parts.length; i++) {
+            if (g.parts[i].length < 2) continue
+            parts.push(g.parts[i].map(function(v) {
+                var src = v.z !== null ? GeometryUtils.point(v.x, v.y, v.z) : GeometryUtils.point(v.x, v.y)
+                var dst = GeometryUtils.reprojectPoint(src, srcCrs, dstCrs)
+                if (v.z !== null) hasZ = true
+                return { x: dst.x, y: dst.y, z: v.z !== null ? dst.z : null }
+            }))
+        }
+        if (parts.length === 0) return ""
+        var ring = function(pts) {
+            return "(" + pts.map(function(q) {
+                return q.x + " " + q.y + (hasZ ? " " + (q.z !== null && isFinite(q.z) ? q.z : 0) : "")
+            }).join(", ") + ")"
+        }
+        var z = hasZ ? " Z" : ""
+        return parts.length === 1 ? "LINESTRING" + z + " " + ring(parts[0])
+                                  : "MULTILINESTRING" + z + " (" + parts.map(ring).join(", ") + ")"
     }
 
     // Parse WKT vertices and reproject to WGS84.
@@ -2269,6 +2692,7 @@ Item {
     // ── File summary for status label (KML / GeoJSON) ────────────────────────
     function summariseFile(content, hasLines, hasWaypoints) {
         if (_importedFormat === "gpx") return summariseGpx(content)
+        if (_importedFormat === "csv") return summariseCsv(content)
 
         var count = 0, kind = ""
         if (_importedFormat === "kml") {
@@ -2295,6 +2719,7 @@ Item {
         var p = path.toLowerCase()
         if (p.endsWith(".kml")) return "kml"
         if (p.endsWith(".geojson") || p.endsWith(".json")) return "geojson"
+        if (p.endsWith(".csv")) return "csv"
         return "gpx"
     }
 
@@ -2303,7 +2728,164 @@ Item {
         var t = text.trim()
         if (t.charAt(0) === "{" || t.charAt(0) === "[") return "geojson"
         if (/<kml[\s>]/i.test(t) || t.indexOf("<Placemark") !== -1) return "kml"
+        if (t.charAt(0) !== "<" && looksLikeCsv(t)) return "csv"
         return "gpx"
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    //  CSV PARSING helpers
+    // ══════════════════════════════════════════════════════════════════════════
+
+    // Text whose first line has a comma, semicolon, tab or | in it.
+    function looksLikeCsv(t) {
+        var nl = t.indexOf("\n")
+        return /[,;\t|]/.test(nl >= 0 ? t.substring(0, nl) : t)
+    }
+
+    // RFC 4180 CSV → { header: [names], rows: [[values]] }. The delimiter
+    // (comma, semicolon, tab or |) is whichever is most common in the first
+    // line; a byte-order mark is ignored. Cached for the current text.
+    function parseCsv(text) {
+        if (_csvParsed && _csvParsed.text === text) return _csvParsed.value
+        var s = text.charCodeAt(0) === 0xFEFF ? text.substring(1) : text
+        var nl = s.indexOf("\n")
+        var first = nl >= 0 ? s.substring(0, nl) : s
+        var delim = ",", best = 0, cands = [",", ";", "\t", "|"]
+        for (var d = 0; d < cands.length; d++) {
+            var n = first.split(cands[d]).length - 1
+            if (n > best) { best = n; delim = cands[d] }
+        }
+        var rows = [], row = [], field = "", i = 0, len = s.length
+        var endRow = function() {
+            row.push(field); field = ""
+            if (row.length > 1 || row[0].trim() !== "") rows.push(row)
+            row = []
+        }
+        // Jump between the characters that matter (quote, delimiter, line
+        // break) rather than walking every character — WKT cells are long.
+        var special = new RegExp('["\\r\\n' + (delim === "\t" ? "\\t" : "\\" + delim) + "]", "g")
+        while (i < len) {
+            var ch = s.charAt(i)
+            if (ch === '"' && field.trim() === "") {
+                // Quoted field: runs to the next lone quote; "" is a literal quote.
+                field = ""
+                i++
+                while (i < len) {
+                    var q = s.indexOf('"', i)
+                    if (q < 0) { field += s.substring(i); i = len; break }
+                    field += s.substring(i, q)
+                    if (s.charAt(q + 1) === '"') { field += '"'; i = q + 2; continue }
+                    i = q + 1
+                    break
+                }
+                continue
+            }
+            if (ch === delim) { row.push(field); field = ""; i++; continue }
+            if (ch === "\r" || ch === "\n") {
+                endRow()
+                if (ch === "\r" && s.charAt(i + 1) === "\n") i++
+                i++; continue
+            }
+            special.lastIndex = i
+            var m = special.exec(s)
+            var next = m ? m.index : len
+            if (next === i) { field += ch; i++; continue }   // a stray quote mid-field
+            field += s.substring(i, next)
+            i = next
+        }
+        if (field !== "" || row.length > 0) endRow()
+        var header = rows.length > 0 ? rows.shift().map(function(h) { return h.trim() }) : []
+        var value = { header: header, rows: rows }
+        _csvParsed = { text: text, value: value }
+        return value
+    }
+
+    // Which columns hold the geometry, matched by common names (-1 = none):
+    // latitude/longitude (+ elevation) for points, or a WKT column.
+    function csvGeometryColumns(header) {
+        var lower = header.map(function(h) { return h.toLowerCase() })
+        var find = function(names) {
+            for (var i = 0; i < names.length; i++) {
+                var k = lower.indexOf(names[i])
+                if (k >= 0) return k
+            }
+            return -1
+        }
+        var lat = find(["latitude", "lat", "wgs84_latitude", "lat_wgs84", "lat_dd", "decimallatitude"])
+        var lon = find(["longitude", "lon", "lng", "long", "wgs84_longitude", "lon_wgs84", "lon_dd", "decimallongitude"])
+        if (lat < 0 || lon < 0) {
+            lat = find(["y", "point_y", "ycoord", "y_coord"])
+            lon = find(["x", "point_x", "xcoord", "x_coord"])
+            if (lat < 0 || lon < 0) { lat = -1; lon = -1 }
+        }
+        return {
+            lat: lat, lon: lon,
+            ele: find(["elevation", "ele", "altitude", "alt", "z", "height"]),
+            wkt: find(["wkt", "geometry", "geom", "the_geom", "wkt_geom", "shape"])
+        }
+    }
+
+    // A coordinate from a CSV cell; accepts a decimal comma ("53,27").
+    function parseCsvNumber(s) {
+        var t = String(s === undefined || s === null ? "" : s).trim()
+        if (/^[-+]?\d+,\d+$/.test(t)) t = t.replace(",", ".")
+        return t === "" ? NaN : Number(t)
+    }
+
+    // Points and lines of a CSV in WGS 84: { points, lines, skipped, polygons,
+    // cols }. A row's WKT is used when present, else its latitude/longitude.
+    // Every record carries all of its row's cells, so any column can be mapped.
+    function parseCsvFeatures(text) {
+        if (_csvFeatures && _csvFeatures.text === text) return _csvFeatures.value
+        var csv  = parseCsv(text)
+        var cols = csvGeometryColumns(csv.header)
+        var out  = { points: [], lines: [], skipped: 0, polygons: 0, cols: cols }
+        var copy = function(o) { var r = {}; for (var k in o) r[k] = o[k]; return r }
+        for (var r = 0; r < csv.rows.length; r++) {
+            var row = csv.rows[r]
+            var attrs = {}
+            for (var c = 0; c < csv.header.length; c++)
+                if (c !== cols.wkt && csv.header[c] !== "") attrs[csv.header[c]] = c < row.length ? row[c] : ""
+            var wkt = (cols.wkt >= 0 && cols.wkt < row.length) ? row[cols.wkt].trim() : ""
+            if (wkt !== "") {
+                var g = parseWktGeometry(wkt)
+                if (!g || g.parts.length === 0) { out.skipped++; continue }
+                if (g.kind === "polygon") { out.polygons++; continue }
+                for (var pi = 0; pi < g.parts.length; pi++) {
+                    var verts = g.parts[pi].map(function(v) { return { lat: v.y, lon: v.x, ele: v.z } })
+                    if (g.kind === "point") {
+                        var rec = copy(attrs)
+                        rec.lat = verts[0].lat; rec.lon = verts[0].lon; rec.ele = verts[0].ele
+                        out.points.push(rec)
+                    } else if (verts.length >= 2) {
+                        out.lines.push({ points: verts, attrs: copy(attrs) })
+                    }
+                }
+                continue
+            }
+            var lat = cols.lat >= 0 ? parseCsvNumber(row[cols.lat]) : NaN
+            var lon = cols.lon >= 0 ? parseCsvNumber(row[cols.lon]) : NaN
+            if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) { out.skipped++; continue }
+            var ele = cols.ele >= 0 ? parseCsvNumber(row[cols.ele]) : NaN
+            attrs.lat = lat; attrs.lon = lon; attrs.ele = isFinite(ele) ? ele : null
+            out.points.push(attrs)
+        }
+        _csvFeatures = { text: text, value: out }
+        return out
+    }
+
+    function summariseCsv(content) {
+        var cf = parseCsvFeatures(content)
+        if (cf.cols.lat < 0 && cf.cols.wkt < 0)
+            return qsTr("No coordinate columns found — the CSV needs latitude and longitude columns (WGS 84) or a WKT column.")
+        var found = []
+        if (cf.points.length > 0) found.push(qsTr("%1 point(s)").arg(cf.points.length))
+        if (cf.lines.length > 0)  found.push(qsTr("%1 line(s)").arg(cf.lines.length))
+        var s = found.length > 0 ? qsTr("Found %1.").arg(found.join(", ")) : qsTr("No points or lines found.")
+        if (cf.skipped > 0)  s += "\n" + qsTr("%1 row(s) without valid WGS 84 coordinates skipped.").arg(cf.skipped)
+        if (cf.polygons > 0) s += "\n" + qsTr("%1 polygon(s) skipped — only points and lines can be imported.").arg(cf.polygons)
+        if (found.length > 0) s += "\n" + qsTr("Press Import now when ready.")
+        return s
     }
 
     // ══════════════════════════════════════════════════════════════════════════

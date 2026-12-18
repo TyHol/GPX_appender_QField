@@ -1,7 +1,7 @@
 [general]
 name=GPX Appender QField
-description=Import GPX, KML and GeoJSON files into project layers and export layers back to GPX, KML or GeoJSON. Supports points, tracks/lines and routes; field mapping with auto-match; elevation (Z) round-trip; feature checklist for selective export.
+description=Import GPX, KML/KMZ, GeoJSON, CSV, GeoPackage, Shapefile and MapInfo files into project layers and export layers to the same formats. Supports points, tracks/lines and routes; field mapping with auto-match; elevation (Z) round-trip; feature checklist for selective export; Show on map; Export Feature… in the feature menu.
 author=TYHOL
 icon=icon.svg
-version=0.4.0
+version=0.5.0
 homepage=https://github.com/TyHol/GPX_appender_QField
