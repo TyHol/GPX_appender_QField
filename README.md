@@ -38,7 +38,10 @@ A [QField](https://qfield.org) plugin for importing GPX, KML and GeoJSON files i
 ---
 
 ## Installation
-<img width="100" height="100" alt="image" src="https://github.com/user-attachments/assets/4530c3b8-9579-4bd9-b8a3-f0c24461dc9c" />
+
+<img width="150" height="150" alt="QR code linking to the latest GPX_appender_QField.zip" src="install_qr.png" />
+
+The QR code links to `GPX_appender_QField.zip` in the [latest release](https://github.com/TyHol/GPX_appender_QField/releases/latest), so it always installs the newest version.
 
 
 ## Usage
