@@ -29,8 +29,8 @@ A [QField](https://qfield.org) plugin for importing GPX, KML and GeoJSON files i
 - **Choice of file type** — export to GPX, KML or GeoJSON via a "File type" selector
 - **Feature checklist** — choose which features to export; tick All or None at once
 - **Label field** — pick which layer field is used as the checklist label
-- **Saves to project folder** — type a filename and the file is written to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen format; a project-root fallback is tried automatically if the format-specific sub-folder does not exist
-- **Optional specific location** — a file picker lets you save anywhere (note: locations outside the project folder may not be accessible on all devices)
+- **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen format; a project-root fallback is tried automatically if the format-specific sub-folder does not exist
+- **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same
 - **Elevation (Z)** — written as `<ele>` (GPX), the 3rd coordinate value (KML/GeoJSON) for both points and lines
 - **Full attribute export** — KML writes every non-empty field as `<ExtendedData><Data>`; GeoJSON writes the full attribute table to `properties`
 - **XML/JSON-safe output** — attribute values containing `< > & "` (XML) are properly escaped, and GeoJSON is emitted via `JSON.stringify`
@@ -76,9 +76,14 @@ Tap **Export** at the top of the dialog.
 2. Choose the **Label field** for the feature checklist (or leave on `(auto)`)
 3. Tick the features to include; use **All** / **None** to select quickly
 4. Choose the **File type** — GPX, KML or GeoJSON
-5. Enter a **File name** — saved to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` depending on the chosen type
-6. Optionally tap **Choose…** to save to a specific location
-7. Tap **Export**
+5. Enter a **File name**
+6. Tap one of the buttons at the bottom of the dialog. Each one first saves the file to `<project>/GPX/<name>.gpx`, `<project>/KML/<name>.kml` or `<project>/<name>.geojson` (depending on the type), then:
+   - **Save to project** — stops there
+   - **Share…** (Android) — opens the Android share sheet so you can send the file with WhatsApp, email, Drive, etc.
+   - **Save to folder…** (Android) — opens the Android folder picker and puts a copy in the folder you choose. Android does not allow apps to use the top level of Download (or of internal storage), so choose or create a folder inside it, e.g. `Download/GPX`. Android then asks you to **Allow** access to that folder.
+   - **Copy to folder…** (desktop) — asks for a folder and puts a copy there
+
+   If you open the share sheet or folder picker by mistake, press Back. The file stays in the project folder.
 
 ---
 
@@ -143,7 +148,7 @@ For the **line** destination, the GPX sources are the track's or route's own `na
 - Polygon layers are not supported by any of the export formats (GPX has no area geometry; KML/GeoJSON polygon export is not implemented)
 - M (measure) values cannot be represented in GPX, KML or GeoJSON and are discarded on export
 - GeoJSON `MultiPoint`/`MultiLineString` geometries are read on import (each part becomes a separate feature), but export always writes single `Point`/`LineString` geometries
-- Saving to locations outside the project folder may not work on Android due to file-system sandboxing
+- Android does not let apps save to the top level of Download or internal storage, so **Save to folder…** needs a sub-folder (e.g. `Download/GPX`)
 
 ---
 

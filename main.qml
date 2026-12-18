@@ -12,7 +12,7 @@ Item {
     id: plugin
 
     property var mainWindow: iface.mainWindow()
-    property string exportPickerPath:     ""     // path chosen via export file picker (empty = not used)
+    property string _exportAction:        "save" // "save" | "send" | "folder" — what follows writing the file
     property bool   _isExportMode:        false  // toggles Import/Export view in the combined dialog
     property bool   _exportLabelUpdating: false  // guard against model-rebuild triggering reload
 
@@ -55,8 +55,19 @@ Item {
     // Typed as var so the plugin still loads if QField renames the QML type.
     property var _gpxResourceSource: null
 
-    // ── Last successful export (for "Export to folder…" / "Send…") ───────────
+    // ── Export hand-off ──────────────────────────────────────────────────────
+    // Plugins can only write inside the project folder, so exports are saved
+    // there first; Share… / Save to folder… then pass that file to the OS.
     property string _lastExportedPath: ""
+    readonly property bool _isMobile: Qt.platform.os === "android" || Qt.platform.os === "ios"
+    readonly property bool _canSendFile: {
+        try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomSend) } catch (e) { return false }
+    }
+    readonly property bool _canExportToFolder: {
+        try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomExport) } catch (e) { return false }
+    }
+    readonly property bool _canExport: exportLayerSelector.currentIndex >= 0
+                                       && exportFilenameField.text.trim() !== ""
 
     // GPX tags we know how to detect and map
 
@@ -308,7 +319,6 @@ Item {
                     font: Theme.defaultFont
                     onClicked: {
                         _isExportMode = true
-                        exportPickerPath = ""
                         _lastExportedPath = ""
                         refreshLayersForExport()
                         exportStatusLabel.text = ""
@@ -707,9 +717,9 @@ Item {
                     }
                 }
 
-                // ── File name → project folder ────────────────────────────────
+                // ── File name ─────────────────────────────────────────────────
                 Label {
-                    text: qsTr("File name  (saved to project folder)")
+                    text: qsTr("File name")
                     font: Theme.defaultFont; color: Theme.mainTextColor
                 }
                 RowLayout {
@@ -726,71 +736,49 @@ Item {
                         font: Theme.defaultFont; color: Theme.secondaryTextColor
                     }
                 }
-                // ── File picker (optional, works well on Windows/desktop) ────────
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("— or choose a specific save location —")
-                    font: Theme.tipFont; color: Theme.secondaryTextColor
-                    horizontalAlignment: Text.AlignHCenter
-                }
                 Label {
                     Layout.fillWidth: true
                     font: Theme.tipFont; color: Theme.secondaryTextColor
                     wrapMode: Text.Wrap; opacity: 0.7
-                    text: qsTr("Note: locations outside the project folder may not be accessible on all devices.")
+                    text: _isMobile
+                          ? qsTr("Save to project keeps the file in the project folder. Share… also sends it to an app (WhatsApp, email, Drive…); Save to folder… also puts a copy in a folder you pick (Android won't allow Download itself — create or pick a folder inside it).")
+                          : qsTr("Save to project keeps the file in the project folder. Copy to folder… also puts a copy in a folder you pick.")
+                }
+            }   // end exportContent ColumnLayout
+            }   // end exportScrollView
+
+                // ── Export actions (outside the scroll area: always visible) ──
+                // Every action first saves the file in the project folder (the
+                // only place plugins may write); Share… and Save to folder…
+                // then hand that file to the OS — see _handOffExport().
+                Button {
+                    id: exportButton2
+                    Layout.fillWidth: true
+                    text: qsTr("Save to project")
+                    font: Theme.defaultFont
+                    enabled: _canExport
+                    onClicked: startExport("save")
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
+                    visible: _canSendFile || _canExportToFolder
                     Button {
-                        text: qsTr("Choose…")
-                        font: Theme.defaultFont
-                        onClicked: exportSaveDialog.open()
-                    }
-                    Label {
-                        id: exportPathLabel
                         Layout.fillWidth: true
-                        text: exportPickerPath !== "" ? exportPickerPath : qsTr("No location chosen")
-                        font: Theme.tipFont
-                        color: exportPickerPath !== "" ? Theme.mainTextColor : Theme.secondaryTextColor
-                        elide: Text.ElideMiddle
-                        wrapMode: Text.Wrap
+                        visible: _canSendFile
+                        text: _isMobile ? qsTr("Share…") : qsTr("Copy to folder…")
+                        font: Theme.defaultFont
+                        enabled: _canExport
+                        onClicked: startExport("send")
                     }
                     Button {
-                        text: qsTr("✕")
-                        font: Theme.tipFont
-                        visible: exportPickerPath !== ""
-                        onClicked: exportPickerPath = ""
+                        Layout.fillWidth: true
+                        visible: _canExportToFolder
+                        text: qsTr("Save to folder…")
+                        font: Theme.defaultFont
+                        enabled: _canExport
+                        onClicked: startExport("folder")
                     }
-                }
-                FileDialog {
-                    id: exportSaveDialog
-                    title: qsTr("Save file as…")
-                    fileMode: FileDialog.SaveFile
-                    nameFilters: {
-                        var fmt = exportFormatSelector.currentText
-                        if (fmt === "KML")     return ["KML files (*.kml)", "All files (*)"]
-                        if (fmt === "GeoJSON") return ["GeoJSON files (*.geojson)", "All files (*)"]
-                        return ["GPX files (*.gpx)", "All files (*)"]
-                    }
-                    onAccepted: {
-                        var url = exportSaveDialog.selectedFile.toString()
-                        exportPickerPath = url.replace(/^file:\/\/\/(?=[a-zA-Z]:)/, "")
-                                             .replace(/^file:\/\//, "")
-                    }
-                }
-
-            }   // end exportContent ColumnLayout
-            }   // end exportScrollView
-
-                Button {
-                    id: exportButton2
-                    Layout.fillWidth: true
-                    text: qsTr("Export")
-                    font: Theme.defaultFont
-                    enabled: exportLayerSelector.currentIndex >= 0
-                          && (exportFilenameField.text.trim() !== "" || exportPickerPath !== "")
-                    onClicked: startExport()
                 }
                 ProgressBar {
                     id: exportProgressBar
@@ -805,36 +793,7 @@ Item {
                     wrapMode: Text.Wrap
                     font: Theme.tipFont; color: Theme.secondaryTextColor
                     text: ""
-                }
-
-                // ── Hand the exported file to the OS (Android) ────────────────
-                // exportDatasetTo opens the native "save to folder" picker
-                // (SAF), letting the user copy the file anywhere on the
-                // device — including outside the project folder.
-                // sendDatasetTo opens the native share sheet (email, Drive,
-                // Bluetooth, etc.). Neither is available on desktop, where
-                // the file picker above already covers this.
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    visible: _lastExportedPath !== ""
-                          && (platformUtilities.capabilities & (PlatformUtilities.CustomExport | PlatformUtilities.CustomSend))
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Export to folder…")
-                        font: Theme.defaultFont
-                        visible: platformUtilities.capabilities & PlatformUtilities.CustomExport
-                        onClicked: platformUtilities.exportDatasetTo(_lastExportedPath)
-                    }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Send…")
-                        font: Theme.defaultFont
-                        visible: platformUtilities.capabilities & PlatformUtilities.CustomSend
-                        onClicked: platformUtilities.sendDatasetTo(_lastExportedPath)
-                    }
-                }
-            }   // end export ColumnLayout
+                }            }   // end export ColumnLayout
 
         }   // end outer ColumnLayout
     }   // end gpxDialog
@@ -1418,7 +1377,10 @@ Item {
         return ".gpx"
     }
 
-    function startExport() {
+    // action: "save" (project folder only), "send" (then the share sheet) or
+    // "folder" (then Android's folder picker) — see _handOffExport().
+    function startExport(action) {
+        _exportAction = action || "save"
         var layerName = exportLayerSelector.currentText
         if (!layerName) { exportStatusLabel.text = qsTr("Please select a layer."); return }
         var layer = qgisProject.mapLayersByName(layerName)[0]
@@ -1426,32 +1388,20 @@ Item {
 
         var fmt = exportFormatSelector.currentText   // "GPX" | "KML" | "GeoJSON"
         var ext = extForFormat(fmt)
+        var rawName = exportFilenameField.text.trim()
+        if (!rawName) { exportStatusLabel.text = qsTr("Enter a file name."); return }
 
-        var projDir  = qgisProject.homePath
-        var destPath = ""
-        var safeName = ""
-        var fallbackPath = ""
-
-        if (exportPickerPath !== "") {
-            // Specific location chosen via file picker
-            destPath = exportPickerPath
-            safeName = destPath.replace(/\\/g, "/").split("/").pop()
-            if (!safeName) safeName = "export" + ext
-            fallbackPath = projDir + "/" + safeName
-        } else {
-            // Default: save to <project>/GPX/ (GPX) or <project>/KML/ (KML),
-            // for backwards compatibility / parity; GeoJSON goes to project root.
-            var rawName = exportFilenameField.text.trim()
-            if (!rawName) { exportStatusLabel.text = qsTr("Enter a file name or choose a location."); return }
-            safeName = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\.(gpx|kml|geojson|json)$/i, "") + ext
-            var subDir = (fmt === "GPX") ? "GPX" : (fmt === "KML") ? "KML" : ""
-            destPath     = subDir !== "" ? (projDir + "/" + subDir + "/" + safeName) : (projDir + "/" + safeName)
-            fallbackPath = projDir + "/" + safeName
-        }
+        // Save to <project>/GPX/ (GPX) or <project>/KML/ (KML); GeoJSON goes to
+        // the project root, which is also the fallback when the sub-folder
+        // doesn't exist.
+        var projDir      = qgisProject.homePath
+        var safeName     = rawName.replace(/[\\/:*?"<>|]/g, "_").replace(/\.(gpx|kml|geojson|json)$/i, "") + ext
+        var subDir       = (fmt === "GPX") ? "GPX" : (fmt === "KML") ? "KML" : ""
+        var destPath     = subDir !== "" ? (projDir + "/" + subDir + "/" + safeName) : (projDir + "/" + safeName)
+        var fallbackPath = projDir + "/" + safeName
 
         exportProgressBar.indeterminate = true
         exportProgressBar.visible = true
-        exportButton2.enabled = false
         exportStatusLabel.text = qsTr("Exporting…")
         _lastExportedPath = ""
 
@@ -1461,7 +1411,6 @@ Item {
 
         doExport(layer, gt, lCrs, wgs84, destPath, fallbackPath, fmt)
     }
-
     function doExport(layer, gt, lCrs, wgs84, destPath, fallbackPath, fmt) {
         // ── Build WKT filter from checklist ───────────────────────────────────
         // exportFeaturesModel contains { wkt, label, checked } for every feature.
@@ -1479,7 +1428,6 @@ Item {
         if (anyUnchecked && Object.keys(checkedWkts).length === 0) {
             exportStatusLabel.text = qsTr("No features ticked — tick at least one to export.")
             exportProgressBar.visible = false
-            exportButton2.enabled = true
             return
         }
 
@@ -1492,7 +1440,6 @@ Item {
         if (!allFeatures || allFeatures.length === 0) {
             exportStatusLabel.text = qsTr("No features found in layer.")
             exportProgressBar.visible = false
-            exportButton2.enabled = true
             return
         }
 
@@ -1521,41 +1468,55 @@ Item {
         if (exported === 0) {
             exportStatusLabel.text = qsTr("No features exported (skipped %1).").arg(skipped)
             exportProgressBar.visible = false
-            exportButton2.enabled = true
             return
         }
 
         // ── Write the file ────────────────────────────────────────────────────
-        // Try destPath first (either the picker path or <project>/<Format>/<name>.<ext>).
-        // If that fails, try fallbackPath (<project>/<name>.<ext>), which always
-        // stays inside the project directory and works on Android.
-        var wrote = false
-        try { wrote = FileUtils.writeFileContent(destPath, content) } catch(e) {}
-
-        if (wrote) {
-            exportStatusLabel.text = qsTr("Exported %1 feature(s) to:\n%2").arg(exported).arg(destPath)
-            mainWindow.displayToast(qsTr("%1 exported: %2 feature(s)").arg(fmt).arg(exported))
-            _lastExportedPath = destPath
-        } else if (fallbackPath && fallbackPath !== destPath) {
-            var wroteFallback = false
-            try { wroteFallback = FileUtils.writeFileContent(fallbackPath, content) } catch(e) {}
-            if (wroteFallback) {
-                exportStatusLabel.text = qsTr("Exported %1 feature(s).\nCould not write to chosen location — saved to:\n%2")
-                    .arg(exported).arg(fallbackPath)
-                mainWindow.displayToast(qsTr("%1 saved to project folder").arg(fmt))
-                _lastExportedPath = fallbackPath
-            } else {
-                exportStatusLabel.text = qsTr("Could not write file.\nCheck the folder exists and is writable.")
-            }
-        } else {
-            exportStatusLabel.text = qsTr("Could not write file.\nCheck the folder exists and is writable.")
+        // Plugins may only write inside the project folder: try
+        // <project>/<Format>/<name>.<ext> first, then the project root.
+        var savedPath = ""
+        try { if (FileUtils.writeFileContent(destPath, content)) savedPath = destPath } catch(e) {}
+        if (!savedPath && fallbackPath && fallbackPath !== destPath) {
+            try { if (FileUtils.writeFileContent(fallbackPath, content)) savedPath = fallbackPath } catch(e) {}
         }
 
         exportProgressBar.indeterminate = false
         exportProgressBar.value = 1
-        exportButton2.enabled = true
+        if (!savedPath) {
+            exportProgressBar.visible = false
+            exportStatusLabel.text = qsTr("Could not write file.\nCheck the folder exists and is writable.")
+            return
+        }
+        _lastExportedPath = savedPath
+        exportStatusLabel.text = qsTr("Exported %1 feature(s) to:\n%2").arg(exported).arg(savedPath)
+        _handOffExport(savedPath, fmt, exported)
     }
 
+    // After saving, pass the file to the OS for the chosen action:
+    //   "send"   → Android share sheet (WhatsApp, email, Drive, Bluetooth…);
+    //              on desktop QField asks for a folder and copies it there
+    //   "folder" → Android's folder picker; the file is copied into the folder
+    // QField reports nothing back from either, so the status only says what
+    // was opened (cancelling simply leaves the copy in the project folder).
+    function _handOffExport(path, fmt, exported) {
+        try {
+            if (_exportAction === "send") {
+                platformUtilities.sendDatasetTo(path)
+                exportStatusLabel.text += "\n" + (_isMobile ? qsTr("Choose an app to share it with.")
+                                                            : qsTr("Choose a folder to copy it to."))
+                return
+            }
+            if (_exportAction === "folder") {
+                platformUtilities.exportDatasetTo(path)
+                exportStatusLabel.text += "\n" + qsTr("Choose a folder to save a copy in.")
+                return
+            }
+        } catch (e) {
+            exportStatusLabel.text += "\n" + qsTr("Could not open the system dialog: ") + e
+            return
+        }
+        mainWindow.displayToast(qsTr("%1 exported: %2 feature(s)").arg(fmt).arg(exported))
+    }
     // Escape characters that are illegal inside XML text content.
     // Prevents malformed GPX when feature attributes contain < > & " '
     function escapeXml(str) {
