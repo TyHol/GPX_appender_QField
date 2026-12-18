@@ -485,13 +485,6 @@ Item {
                             })
                         }
                     }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Import")
-                        font: Theme.defaultFont
-                        enabled: _canImport
-                        onClicked: startImport()
-                    }
                 }   // end Tab 0
 
                 // ── Tab 1 : Content ───────────────────────────────────────────
@@ -536,13 +529,6 @@ Item {
                             }
                         }
                     }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Import")
-                        font: Theme.defaultFont
-                        enabled: _canImport
-                        onClicked: startImport()
-                    }
                 }   // end Tab 1
 
                 // ── Tab 2 : Field mapping ─────────────────────────────────────
@@ -576,19 +562,24 @@ Item {
                         mappingModel: lineMappingModel
                         sources: plugin._lineMappingSources
                     }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Import")
-                        font: Theme.defaultFont
-                        enabled: _canImport
-                        onClicked: startImport()
-                    }
                 }   // end Tab 2
 
             }   // end StackLayout
 
             }   // end importContent ColumnLayout
             }   // end importScrollView
+
+            // ── Import action ─────────────────────────────────────────────────
+            // Outside the scroll area so it is always on screen: inside it,
+            // the button could sit below the visible area with no hint, and
+            // the green Import/Export mode switch at the top got tapped instead.
+            Button {
+                Layout.fillWidth: true
+                text: qsTr("Import now")
+                font: Theme.defaultFont
+                enabled: _canImport
+                onClicked: startImport()
+            }
 
             // ── Status / progress (always visible, below tabs) ────────────────
             ProgressBar {
@@ -1898,7 +1889,7 @@ Item {
             lines.push(r)
         }
         if (lines.length === 0) return qsTr("No tracks, routes or waypoints found.")
-        return qsTr("Found: ") + lines.join("  |  ") + "\n" + qsTr("Press Import when ready.")
+        return qsTr("Found: ") + lines.join("  |  ") + "\n" + qsTr("Press Import now when ready.")
     }
 
     function countTag(xml, tagName) {
@@ -1930,7 +1921,7 @@ Item {
         var kindNote = hasLines && hasWaypoints ? qsTr(" (points and lines)")
                      : hasLines                  ? qsTr(" (lines)")
                      : hasWaypoints              ? qsTr(" (points)") : ""
-        return qsTr("Found %1 %2%3.\n").arg(count).arg(kind).arg(kindNote) + qsTr("Press Import when ready.")
+        return qsTr("Found %1 %2%3.\n").arg(count).arg(kind).arg(kindNote) + qsTr("Press Import now when ready.")
     }
 
     // ══════════════════════════════════════════════════════════════════════════

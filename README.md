@@ -58,7 +58,7 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 1. On the **File** tab, choose a GPX/KML/GeoJSON file from the dropdown (refreshed automatically on open) or browse/paste — the format is detected automatically
 2. Under **Destination layers**, pick a layer for **Points →** and/or **Lines →** — only the kinds the file contains are shown; choose "(don't import)" to skip one
 3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
-4. Tap **Import** (available on every tab) — the status shows how many points and lines went into each layer
+4. Tap **Import now** (always visible below the tabs; the green **Import** at the top only switches between Import and Export mode) — the status shows how many points and lines went into each layer
 
 #### File content → destination rules
 
