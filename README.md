@@ -28,7 +28,13 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **Elevation (Z)** — preserved from GPX `<ele>`, KML `<coordinates>` (3rd value) or GeoJSON 3-element coordinates into Z-geometry layers, and dropped automatically for 2D layers (which would otherwise reject the features); M (measure) values are correctly identified and not misread as elevation
 - **Accurate results** — features a layer refuses to save (e.g. a required NOT NULL field with no value) are counted and reported separately rather than shown as imported
 - **CRS reprojection** — all coordinates are reprojected from WGS 84 to the destination layer CRS
-- **Show on map** — draw a file's lines and points over the map without importing anything, e.g. to check a track before importing it or just to follow it. The map zooms to the file and a label at the top names it: tap the name to zoom back to the file, or ✕ to remove it. Nothing is added to the project, and it disappears when QField closes
+- **Show on map** — draw a file's lines and points over the map without importing anything, e.g. to check a track before importing it or just to follow it. The map zooms to the file and a label at the top names it, with buttons to work with it:
+  - **tap the name** — zoom back to the file (and show it again if hidden)
+  - **eye** — hide the drawing without forgetting the file; tap again to show it
+  - **import (down arrow)** — reopen the dialog with the file loaded, ready for **Import now** into your layers. The toolbar button does the same while a file is shown, so the file doesn't have to be picked again
+  - **✕** — remove it from the map
+
+  Nothing is added to the project until you import, and the drawing disappears when QField closes
 
 ### Export
 - **Choice of file type** — the "File type" selector offers:
@@ -73,7 +79,7 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
 4. Tap **Import now** (always visible below the tabs; the green **Import** at the top only switches between Import and Export mode) — the status shows how many points and lines went into each layer
 
-To look at a file without importing it, load it (step 1) and tap **Show on map** instead. The dialog closes, the map zooms to the file, and its lines and points are drawn in purple (points labelled with their names). The label at the top of the map names the file: tap the name to zoom back to it, or ✕ to remove it. Showing another file replaces it.
+To look at a file without importing it, load it (step 1) and tap **Show on map** instead. The dialog closes, the map zooms to the file, and its lines and points are drawn in purple (points labelled with their names). The label at the top of the map names the file: tap the name to zoom back to it, the eye to hide or show it, the down arrow to open the dialog with it loaded (pick the destination layers and tap **Import now** to keep it), or ✕ to remove it. While a file is shown, the toolbar button also opens the dialog with it loaded. Showing another file replaces it.
 
 #### File content → destination rules
 

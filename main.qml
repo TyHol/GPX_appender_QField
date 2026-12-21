@@ -104,6 +104,8 @@ Item {
     property var    _overlayPoints:    []   // [{x, y, name}] in the map CRS
     property var    _overlayLines:     []   // [[x0, y0, x1, y1, …], …] in the map CRS
     property var    _overlayBox:       null // {minX, minY, maxX, maxY} in the map CRS
+    property bool   _overlayHidden:    false // not drawn; the map label stays so it can be shown again
+    property var    _overlaySource:    null  // the shown file, kept so it can be reopened for import
     readonly property color _overlayColour: "#d500f9"
 
     // GPX tags we know how to detect and map
@@ -292,6 +294,8 @@ Item {
         iconColor: Theme.mainColor
         round: true
         onClicked: {
+            // A file shown on the map stays loaded, ready to import.
+            if (_overlaySource) { openOverlayForImport(); return }
             // Default to Import mode; reset import state
             _isExportMode = false
             refreshLayers()
@@ -431,11 +435,13 @@ Item {
         Canvas {
             id: overlayCanvas
             anchors.fill: parent
+            visible: !plugin._overlayHidden
             renderStrategy: Canvas.Cooperative
             onPaint: plugin._paintOverlay(getContext("2d"), width, height)
         }
 
-        // What is shown: tap the name to zoom to it, ✕ to remove it.
+        // What is shown: tap the name to zoom to it; then hide/show,
+        // import (reopens the dialog with the file loaded) and ✕ to remove it.
         Rectangle {
             id: overlayChip
             readonly property real side: 56      // clear of QField's buttons down both edges
@@ -460,7 +466,32 @@ Item {
                     elide: Text.ElideMiddle
                     font: Theme.tipFont
                     color: "#212121"
-                    MouseArea { anchors.fill: parent; onClicked: plugin.zoomToOverlay() }
+                    opacity: plugin._overlayHidden ? 0.5 : 1
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (plugin._overlayHidden) plugin.toggleOverlay()
+                            plugin.zoomToOverlay()
+                        }
+                    }
+                }
+                QfToolButton {
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 36
+                    round: true
+                    bgcolor: "transparent"
+                    iconSource: Theme.getThemeVectorIcon(plugin._overlayHidden ? "ic_hide_green_48dp" : "ic_show_green_48dp")
+                    iconColor: "#212121"
+                    onClicked: plugin.toggleOverlay()
+                }
+                QfToolButton {
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 36
+                    round: true
+                    bgcolor: "transparent"
+                    iconSource: Theme.getThemeVectorIcon("ic_download_white_24dp")
+                    iconColor: "#212121"
+                    onClicked: plugin.openOverlayForImport()
                 }
                 QfToolButton {
                     Layout.preferredWidth: 36
@@ -478,9 +509,9 @@ Item {
     Connections {
         target: plugin._mapCanvas ? plugin._mapCanvas.mapSettings : null
         enabled: plugin._overlayName !== ""
-        function onVisibleExtentChanged()  { overlayCanvas.requestPaint() }
-        function onRotationChanged()       { overlayCanvas.requestPaint() }
-        function onOutputSizeChanged()     { overlayCanvas.requestPaint() }
+        function onVisibleExtentChanged()  { if (!plugin._overlayHidden) overlayCanvas.requestPaint() }
+        function onRotationChanged()       { if (!plugin._overlayHidden) overlayCanvas.requestPaint() }
+        function onOutputSizeChanged()     { if (!plugin._overlayHidden) overlayCanvas.requestPaint() }
         function onDestinationCrsChanged() { plugin._projectOverlay() }
     }
 
@@ -1794,6 +1825,11 @@ Item {
         _overlayWgsPoints = wgsPts
         _overlayWgsLines  = wgsLines
         _overlayName      = _loadedName || qsTr("Loaded file")
+        _overlayHidden    = false
+        _overlaySource    = {
+            content: gpxTextArea.text, format: _importedFormat, convertedFrom: _convertedFrom,
+            fileName: _importedFileName, folderName: _importedFolderName, label: fileLabel.text
+        }
         if (!_projectOverlay()) {
             clearOverlay()
             statusLabel.text = qsTr("Could not place the file on the map.")
@@ -1809,12 +1845,43 @@ Item {
 
     function clearOverlay() {
         _overlayName      = ""
+        _overlayHidden    = false
+        _overlaySource    = null
         _overlayWgsPoints = []
         _overlayWgsLines  = []
         _overlayPoints    = []
         _overlayLines     = []
         _overlayBox       = null
         overlayCanvas.requestPaint()
+    }
+
+    // Hide the drawing (keeping the file and the map label) or show it again.
+    function toggleOverlay() {
+        _overlayHidden = !_overlayHidden
+        if (!_overlayHidden) overlayCanvas.requestPaint()
+    }
+
+    // Open the dialog with the file that is shown on the map loaded, ready
+    // for Import now — from the map label's import button and the toolbar.
+    function openOverlayForImport() {
+        var src = _overlaySource
+        if (!src) return
+        _isExportMode = false
+        progressBar.visible = false
+        _convertedFrom      = src.convertedFrom
+        _importedFileName   = src.fileName
+        _importedFolderName = src.folderName
+        _loadedName         = _overlayName
+        fileLabel.text      = src.label
+        _importedFormat     = src.format
+        gpxTextArea.text    = src.content
+        _importedFormat     = src.format   // the text change re-detects it from content
+        Qt.callLater(function() { gpxTextArea.cursorPosition = 0 })
+        onFileLoaded(src.content)
+        statusLabel.text = qsTr("Shown on the map: %1").arg(_overlayName) + "\n" + statusLabel.text
+        importTabBar.currentIndex = 0
+        refreshGpxFolder()
+        gpxDialog.open()
     }
 
     // Reproject the overlay to the map CRS: when shown, and when the map CRS
