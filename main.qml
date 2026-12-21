@@ -114,12 +114,14 @@ Item {
     Component.onCompleted: {
         iface.addItemToPluginsToolbar(gpxButton)
         _installFeatureMenuItem()
+        _watchLayerPanel()
     }
 
     Component.onDestruction: {
-        // Take our entry out of QField's feature menu when the plugin unloads.
+        // Take our entries out of QField's menus and layer panel when the plugin unloads.
         try { if (_featureMenu && _featureMenuItem) _featureMenu.removeItem(_featureMenuItem) } catch (e) {}
         try { if (_featureListMenu && _featureListMenuItem) _featureListMenu.removeItem(_featureListMenuItem) } catch (e) {}
+        try { if (_layerPanelButton) _layerPanelButton.destroy() } catch (e) {}
     }
 
     // React to a file picked via platformUtilities.getFile() (Browse…).
@@ -551,6 +553,8 @@ Item {
     // Quick export: the Export view cut down to the feature(s) picked in
     // QField — no layer, label field or checklist. See _openQuickExport().
     property bool   _quickExport:  false
+    property bool   _quickAll:     false   // the whole layer (Export Layer…), not _quickFids
+    property int    _quickCount:   -1      // its feature count, when known
     property var    _quickLayer:   null
     property var    _quickFids:    []
     property string _exportSummary: ""   // what the export options dialog will export
@@ -562,6 +566,7 @@ Item {
         category: "GPXAppender"
         property bool featureMenuEntry:     true   // Export Feature… in the feature form's ⋮ menu
         property bool featureListMenuEntry: true   // Export Selected Feature(s)… in the feature list's ⋮ menu
+        property bool layerPanelEntry:      true   // Export Layer… in the layer panel (long-press a layer in the legend)
         property string recentImports:      "{}"   // recent import sources per project — see _addRecent()
     }
 
@@ -746,10 +751,16 @@ Item {
 
     // Open the export options for just these features of this layer: a
     // summary of what will be exported, the file type and the file name.
+    // Point and line layers can be exported (polygons too where QGIS writes the file).
+    function _exportableGeometry(layer) {
+        var gt = -1
+        try { gt = layer && layer.geometryType ? layer.geometryType() : -1 } catch (e) {}
+        return gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line
+            || (gt === Qgis.GeometryType.Polygon && _hasQgisWriter)
+    }
+
     function _openQuickExport(layer, features, otherLayers) {
-        var gt = layer.geometryType ? layer.geometryType() : -1
-        if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line
-                && !(gt === Qgis.GeometryType.Polygon && _hasQgisWriter)) {
+        if (!_exportableGeometry(layer)) {
             mainWindow.displayToast(qsTr("Only point and line features can be exported"))
             return
         }
@@ -779,6 +790,7 @@ Item {
             summary += "\n" + qsTr("%1 selected feature(s) from other layers are not included: a file holds one layer.").arg(otherLayers)
 
         _quickExport   = true
+        _quickAll      = false
         _quickLayer    = layer
         _quickFids     = fids
         _exportSummary = summary
@@ -823,9 +835,150 @@ Item {
     function _endQuickExport() {
         if (!_quickExport) return
         _quickExport = false
+        _quickAll    = false
+        _quickCount  = -1
         _quickLayer  = null
         _quickFids   = []
         exportFilenameField.text = ""
+    }
+
+    // "Export Layer…" in QField's layer panel: every feature of the layer,
+    // straight to the export options (like the quick exports). count: the
+    // feature count from the panel title (-1 if not shown).
+    function exportWholeLayer(layer, count) {
+        if (!layer) return
+        if (!_exportableGeometry(layer)) {
+            mainWindow.displayToast(qsTr("Only point and line layers can be exported"))
+            return
+        }
+        var n = (typeof count === "number" && count >= 0) ? count : -1
+        if (n === 0) { mainWindow.displayToast(qsTr("%1 has no features to export").arg(layer.name)); return }
+        _quickExport   = true
+        _quickAll      = true
+        _quickCount    = n
+        _quickLayer    = layer
+        _quickFids     = []
+        _exportSummary = n > 0 ? qsTr("All %1 feature(s) of %2").arg(n).arg(layer.name)
+                               : qsTr("All features of %1").arg(layer.name)
+        _lastExportedPath = ""
+        exportStatusLabel.text = ""
+        exportProgressBar.visible = false
+        updateExportFormats()
+        exportFilenameField.text = String(layer.name).replace(/[\\/:*?"<>|]/g, "_")
+        exportOptionsDialog.open()
+    }
+
+    // ── "Export Layer…" in QField's layer panel ──────────────────────────────
+    // Long-pressing a layer in QField's legend opens a panel (Zoom to layer,
+    // Show features list, Setup tracking…). It has no hook for plugins, so
+    // when a popup opens we look for that panel — the column holding QField's
+    // features-list and tracking buttons, found by their icons, which don't
+    // change with the language — and add our button under them (once; the
+    // panel is reused for every layer).
+    property var _overlay:          null   // the window's popup layer
+    property var _layerPanelButton: null
+    property var _layerPanelTitle:  null   // the panel's title, e.g. "Apiary [45]"
+
+    Connections {
+        target: plugin._overlay
+        ignoreUnknownSignals: true
+        function onChildrenChanged() {
+            if (!plugin._layerPanelButton) Qt.callLater(plugin._findLayerPanel)
+        }
+    }
+
+    function _watchLayerPanel() {
+        try { _overlay = mainWindow.Overlay.overlay } catch (e) {}
+        if (!_overlay) { try { _overlay = gpxButton.Overlay.overlay } catch (e2) {} }
+    }
+
+    function _iconSource(item) {
+        try { return item && item.icon && item.icon.source ? String(item.icon.source) : "" } catch (e) { return "" }
+    }
+    function _childWithIcon(item, name) {
+        var kids = item ? item.children : []
+        for (var i = 0; i < kids.length; i++)
+            if (_iconSource(kids[i]).indexOf(name) >= 0) return kids[i]
+        return null
+    }
+    function _findLayerPanelColumn(item, depth) {
+        if (!item || depth > 10) return null
+        if (_childWithIcon(item, "ic_list_black_24dp") && _childWithIcon(item, "directions_walk_24dp")) return item
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; i++) {
+            var r = _findLayerPanelColumn(kids[i], depth + 1)
+            if (r) return r
+        }
+        return null
+    }
+    function _findPanelTitle(item, depth) {
+        if (!item || depth > 4) return null
+        try {
+            var h = item.header
+            if (h && h.children && h.children.length > 0 && h.children[0].text !== undefined) return h.children[0]
+        } catch (e) {}
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; i++) {
+            var r = _findPanelTitle(kids[i], depth + 1)
+            if (r) return r
+        }
+        return null
+    }
+
+    function _findLayerPanel() {
+        if (_layerPanelButton || !_overlay) return
+        var popups = _overlay.children
+        for (var i = 0; i < popups.length; i++) {
+            var col = _findLayerPanelColumn(popups[i], 0)
+            if (!col) continue
+            var title = _findPanelTitle(popups[i], 0)
+            if (title) _addLayerPanelButton(col, title)
+            return
+        }
+    }
+
+    function _addLayerPanelButton(col, title) {
+        var btn = null
+        try {   // QField's own button style (QField 4.x)
+            btn = Qt.createQmlObject('import QtQuick; import QtQuick.Layouts; import org.qfield.gui; '
+                                     + 'QfButton { Layout.fillWidth: true; Layout.topMargin: 5 }', col, "GPXAppenderLayerPanel")
+        } catch (e) {}
+        if (!btn) {
+            try {
+                btn = Qt.createQmlObject('import QtQuick; import QtQuick.Controls; import QtQuick.Layouts; '
+                                         + 'Button { Layout.fillWidth: true; Layout.topMargin: 5 }', col, "GPXAppenderLayerPanel")
+            } catch (e2) { return }
+        }
+        btn.text = qsTr("Export Layer…")
+        try { btn.icon.source = Theme.getThemeVectorIcon("ic_export_black_24dp") } catch (e3) {}
+        var listButton  = _childWithIcon(col, "ic_list_black_24dp")
+        var trackButton = _childWithIcon(col, "directions_walk_24dp")
+        try { btn.stackAfter(trackButton) } catch (e4) {}   // under QField's buttons, above its notes
+        // Shown for point/line (polygon) layers; not for groups, symbols or rasters.
+        btn.visible = Qt.binding(function() {
+            return gpxSettings.layerPanelEntry && listButton.visible && !!plugin._layerForPanelTitle(title.text)
+        })
+        btn.clicked.connect(function() {
+            var m = String(title.text).match(/ \[(\d+)\]$/)
+            plugin.exportWholeLayer(plugin._layerForPanelTitle(title.text), m ? Number(m[1]) : -1)
+        })
+        _layerPanelTitle  = title
+        _layerPanelButton = btn
+    }
+
+    // The layer a panel title names: "Apiary [45]" → Apiary. Symbol entries
+    // ("Buckfast bee [14] (Apiary)") and groups don't match a point/line
+    // layer, so the button stays hidden for them.
+    function _layerForPanelTitle(text) {
+        var t = String(text || "")
+        var m = t.match(/^(.*) \[\d+\]$/)
+        var layers = []
+        try { layers = qgisProject.mapLayersByName(m ? m[1] : t) || [] } catch (e) {}
+        for (var i = 0; i < layers.length; i++) {
+            var l = layers[i]
+            if (l && l.geometryType && _exportableGeometry(l)) return l
+        }
+        return null
     }
 
     // The layer being exported: the quick-export layer, or the one picked
@@ -1605,6 +1758,7 @@ Item {
         onAboutToShow: {
             featureMenuSwitch.checked     = gpxSettings.featureMenuEntry
             featureListMenuSwitch.checked = gpxSettings.featureListMenuEntry
+            layerPanelSwitch.checked      = gpxSettings.layerPanelEntry
         }
 
         ColumnLayout {
@@ -1614,7 +1768,7 @@ Item {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Add to QField's ⋮ menus:")
+                text: qsTr("Add to QField's menus:")
                 font: Theme.defaultFont; color: Theme.mainTextColor
                 wrapMode: Text.Wrap
             }
@@ -1652,9 +1806,23 @@ Item {
                     }
                 }
             }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Export Layer… — in the layer panel (long-press a layer in the legend)")
+                    font: Theme.tipFont; color: Theme.mainTextColor
+                    wrapMode: Text.Wrap
+                }
+                Switch {
+                    id: layerPanelSwitch
+                    onToggled: gpxSettings.layerPanelEntry = checked
+                }
+            }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Switch these off to leave QField's menus as they are. Exporting is always available from the GPX Appender button.")
+                text: qsTr("Switch these off to leave QField's menus and layer panel as they are. Exporting is always available from the GPX Appender button.")
                 font: Theme.tipFont; color: Theme.secondaryTextColor
                 wrapMode: Text.Wrap; opacity: 0.7
             }
@@ -2782,7 +2950,9 @@ Item {
         // the feature(s) picked in QField.
         var checkedFids = {}
         var anyUnchecked = false
-        if (_quickExport) {
+        if (_quickAll) {
+            // Export Layer…: every feature, no filter
+        } else if (_quickExport) {
             for (var qi = 0; qi < _quickFids.length; qi++) checkedFids[_quickFids[qi]] = true
             anyUnchecked = true
         } else {
@@ -2822,9 +2992,10 @@ Item {
                 exportStatusLabel.text = qsTr("Could not write the %1 file.").arg(fmt)
                 return
             }
-            var n = ids ? ids.length : exportFeaturesModel.count
+            var n = ids ? ids.length : (_quickAll ? _quickCount : exportFeaturesModel.count)
             _lastExportedPath = written
-            exportStatusLabel.text = qsTr("Exported %1 feature(s) to:\n%2").arg(n).arg(written)
+            exportStatusLabel.text = n >= 0 ? qsTr("Exported %1 feature(s) to:\n%2").arg(n).arg(written)
+                                            : qsTr("Exported to:\n%1").arg(written)
             _handOffExport(written, fmt, n)
             return
         }

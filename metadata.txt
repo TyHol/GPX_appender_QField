@@ -1,6 +1,6 @@
 [general]
 name=GPX Appender QField
-description=Import GPX, KML/KMZ, GeoJSON, CSV, GeoPackage, Shapefile and MapInfo files into project layers and export layers to the same formats. Supports points, tracks/lines and routes; field mapping with auto-match; elevation (Z) round-trip; feature checklist for selective export; Show on map; Export Feature… and Export Selected Feature(s)… in QField's feature menus.
+description=Import GPX, KML/KMZ, GeoJSON, CSV, GeoPackage, Shapefile and MapInfo files into project layers and export layers to the same formats. Supports points, tracks/lines and routes; field mapping with auto-match; elevation (Z) round-trip; feature checklist for selective export; Show on map; Export Feature…, Export Selected Feature(s)… and Export Layer… in QField's menus; recent import sources.
 author=TYHOL
 icon=icon.svg
 version=0.5.2

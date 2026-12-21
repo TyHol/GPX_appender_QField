@@ -47,6 +47,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **Feature checklist** — choose which features to export; tick All or None at once
 - **Two-step export** — first the layer and the features to export; then **Export…** shows the file type, file name and where the file goes, so they are never buried below a long feature list
 - **Export from QField's feature menus** — **Export Feature…** in an open feature's ⋮ menu, and **Export Selected Feature(s)…** in the feature list's ⋮ menu to put several selected features into one file. Both go straight to the file type, file name and where the file goes (point and line layers; polygon layers too on QField 4.2+). Either entry can be switched off in the plugin's settings
+- **Export a whole layer from the layer panel** — long-press a layer in QField's legend and tap **Export Layer…** under **Setup tracking**; it goes straight to the export options for every feature of the layer
 - **Label field** — pick which layer field is used as the checklist label; `(auto)` shows the feature names QField shows (the layer's display expression), or a name-like field when that is only an ID code
 - **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/` (GPX), `<project>/KML/` (KML, KMZ), `<project>/Exports/` (CSV, GeoPackage, Shapefile, MapInfo) or the project folder itself (GeoJSON); the folder is created if needed
 - **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same. A Shapefile or MapInfo export is several files: **Share…** sends them together as one `.zip`, and **Save to folder…** copies them all
@@ -121,11 +122,13 @@ To export a single feature, open it in QField (tap it on the map), tap the ⋮ b
 
 To export several features to one file, select them in QField's feature list (⋮ → **Toggle Feature Selection**, then tick the features), tap ⋮ again and choose **Export Selected Feature(s)…**. The export options list the selected features and name the file after the layer (e.g. `Waypoints_3_features`). A file holds one layer, so if the selection spans several layers only the first layer's features are exported (the options say how many were left out). QField's selection is left as it was.
 
-QField has no official way for plugins to add to these menus, so if a QField update changes them the entries may not appear; everything else keeps working.
+To export a whole layer, open the layer list (the ☰ button), long-press (or double-tap) the layer and tap **Export Layer…** in the panel that opens, below **Setup tracking**. The export options open showing the layer and its feature count, with the file name set to the layer name. **Close** returns to the layer panel. The button is shown for point and line layers (polygon layers too on QField 4.2+), not for groups, raster layers or the symbol entries under a layer.
+
+QField has no official way for plugins to add to these menus or the layer panel, so if a QField update changes them the entries may not appear; everything else keeps working.
 
 ### Settings
 
-In QField's plugin list (main menu → **Plugin Manager**), tap the settings button next to GPX Appender to switch **Export Feature…** and **Export Selected Feature(s)…** on or off in QField's ⋮ menus. Both are on by default; the change applies straight away and is remembered.
+In QField's plugin list (main menu → **Plugin Manager**), tap the settings button next to GPX Appender to switch **Export Feature…** and **Export Selected Feature(s)…** (QField's ⋮ menus) and **Export Layer…** (the layer panel) on or off. All are on by default; the change applies straight away and is remembered.
 
 ---
 
