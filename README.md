@@ -43,7 +43,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
   - **KMZ**, **GeoPackage**, **Shapefile**, **MapInfo** — written by QGIS itself (QField 4.2+), with every attribute; GeoPackage, Shapefile and MapInfo keep the layer's coordinate system, KMZ is in WGS 84. These also export **polygon** layers
 - **Feature names** — GPX waypoints/tracks and KML placemarks take their name from a `name`/`label` field, or else from the feature's display name in QField (the layer's display expression)
 - **Feature checklist** — choose which features to export; tick All or None at once
-- **Export Feature… in QField's feature menu** — with a feature open in QField, its ⋮ menu gets an **Export Feature…** entry that opens the Export view with just that feature ticked and the file named after it (point and line layers; polygon layers too on QField 4.2+)
+- **Export from QField's feature menus** — **Export Feature…** in an open feature's ⋮ menu, and **Export Selected Feature(s)…** in the feature list's ⋮ menu to put several selected features into one file. Both open a short export view: just the feature(s), the file type and the file name (point and line layers; polygon layers too on QField 4.2+)
 - **Label field** — pick which layer field is used as the checklist label
 - **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/` (GPX), `<project>/KML/` (KML, KMZ), `<project>/Exports/` (CSV, GeoPackage, Shapefile, MapInfo) or the project folder itself (GeoJSON); the folder is created if needed
 - **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same. A Shapefile or MapInfo export is several files: **Share…** sends them together as one `.zip`, and **Save to folder…** copies them all
@@ -113,7 +113,11 @@ Tap **Export** at the top of the dialog.
 
    If you open the share sheet or folder picker by mistake, press Back. The file stays in the project folder.
 
-To export a single feature, open it in QField (tap it on the map), tap the ⋮ button in the feature form and choose **Export Feature…**. The Export view opens with that feature ticked (at the top of the list) and the file name set from the feature's name; pick the file type and tap **Save to project**, **Share…** or **Save to folder…**. QField has no official way for plugins to add to this menu, so if a QField update changes the menu the entry may not appear; everything else keeps working.
+To export a single feature, open it in QField (tap it on the map), tap the ⋮ button in the feature form and choose **Export Feature…**. A short export view opens showing the feature and its layer, with the file name set from the feature's name; pick the file type and tap **Save to project**, **Share…** or **Save to folder…**.
+
+To export several features to one file, select them in QField's feature list (⋮ → **Toggle Feature Selection**, then tick the features), tap ⋮ again and choose **Export Selected Feature(s)…**. The short export view lists the selected features and names the file after the layer (e.g. `Waypoints_3_features`). A file holds one layer, so if the selection spans several layers only the first layer's features are exported (the view says how many were left out). QField's selection is left as it was.
+
+QField has no official way for plugins to add to these menus, so if a QField update changes them the entries may not appear; everything else keeps working.
 
 ---
 

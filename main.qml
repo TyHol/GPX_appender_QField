@@ -83,7 +83,7 @@ Item {
     readonly property bool _canExportToFolder: {
         try { return !!(platformUtilities.capabilities & PlatformUtilities.CustomExport) } catch (e) { return false }
     }
-    readonly property bool _canExport: exportLayerSelector.currentIndex >= 0
+    readonly property bool _canExport: (_quickExport ? !!_quickLayer : exportLayerSelector.currentIndex >= 0)
                                        && exportFormatSelector.currentIndex >= 0
                                        && exportFilenameField.text.trim() !== ""
     // Formats written by QGIS itself (LayerUtils.saveVectorLayerAs, QField
@@ -118,6 +118,7 @@ Item {
     Component.onDestruction: {
         // Take our entry out of QField's feature menu when the plugin unloads.
         try { if (_featureMenu && _featureMenuItem) _featureMenu.removeItem(_featureMenuItem) } catch (e) {}
+        try { if (_featureListMenu && _featureListMenuItem) _featureListMenu.removeItem(_featureListMenuItem) } catch (e) {}
     }
 
     // React to a file picked via platformUtilities.getFile() (Browse…).
@@ -297,6 +298,7 @@ Item {
             // A file shown on the map stays loaded, ready to import.
             if (_overlaySource) { openOverlayForImport(); return }
             // Default to Import mode; reset import state
+            _endQuickExport()
             _isExportMode = false
             refreshLayers()
             fileLabel.text = qsTr("No file selected")
@@ -313,14 +315,27 @@ Item {
         }
     }
 
-    // ── "Export Feature…" in QField's feature menu ───────────────────────────
-    // QField has no plugin API for the menu behind a feature form's ⋮ button,
-    // so it is found by its layout: feature form (objectName "featureForm") →
-    // its navigation bar → the menu that starts with the cut/copy/paste row.
-    // If a QField update changes that, the entry simply doesn't appear.
-    property var _featureMenu:     null
-    property var _featureMenuItem: null
-    property int _featureMenuTries: 0
+    // ── Export entries in QField's feature menus ─────────────────────────────
+    // QField has no plugin API for the menus behind the feature form's ⋮
+    // button, so they are found by their layout: feature form (objectName
+    // "featureForm") → its navigation bar → its menus. "Export Feature…" goes
+    // into the single-feature menu (the one that starts with the cut/copy/paste
+    // row) and "Export Selected Feature(s)…" into the feature list menu (the
+    // one with "Toggle Feature Selection"). If a QField update changes that,
+    // the entries simply don't appear.
+    property var _featureNavBar:       null
+    property var _featureMenu:         null
+    property var _featureMenuItem:     null
+    property var _featureListMenu:     null
+    property var _featureListMenuItem: null
+    property int _featureMenuTries:    0
+
+    // Quick export: the Export view cut down to the feature(s) picked in
+    // QField — no layer, label field or checklist. See _openQuickExport().
+    property bool   _quickExport:  false
+    property var    _quickLayer:   null
+    property var    _quickFids:    []
+    property string _quickSummary: ""
 
     Component {
         id: exportFeatureMenuItemComponent
@@ -331,6 +346,20 @@ Item {
             height: 48
             leftPadding: Theme.menuItemLeftPadding
             onTriggered: plugin.exportFocusedFeature()
+        }
+    }
+
+    Component {
+        id: exportSelectedMenuItemComponent
+        MenuItem {
+            text: qsTr("Export Selected Feature(s)…")
+            icon.source: Qt.resolvedUrl("icon.svg")
+            font: Theme.defaultFont
+            height: 48
+            leftPadding: Theme.menuItemLeftPadding
+            enabled: !!(plugin._featureNavBar && plugin._featureNavBar.model
+                        && plugin._featureNavBar.model.selectedCount > 0)
+            onTriggered: plugin.exportSelectedFeatures()
         }
     }
 
@@ -355,74 +384,180 @@ Item {
         return null
     }
 
-    function _findFeatureMenu() {
+    // {bar, feature, list}: the navigation bar, its single-feature menu and
+    // its feature list menu (null where not found).
+    function _findFeatureMenus() {
+        var found = { bar: null, feature: null, list: null }
         var bar = _findNavigationBar(iface.findItemByObjectName("featureForm"), 3)
-        if (bar) {
-            var data = bar.data || []
-            for (var j = 0; j < data.length; j++) {
-                var m = data[j]
-                if (!m || typeof m.insertItem !== "function" || typeof m.itemAt !== "function") continue
-                if (m.printTimer !== undefined) continue          // the atlas print menu
-                var first = m.count > 0 ? m.itemAt(0) : null
-                if (first && first.text === undefined) return m   // starts with the toolbar row
-            }
+        if (!bar) return found
+        found.bar = bar
+        var data = bar.data || []
+        for (var j = 0; j < data.length; j++) {
+            var m = data[j]
+            if (!m || typeof m.insertItem !== "function" || typeof m.itemAt !== "function") continue
+            if (m.printTimer !== undefined) continue                  // the atlas print menu
+            var first = m.count > 0 ? m.itemAt(0) : null
+            if (m.objectName === "featureListMenu" || (first && first.checkable === true))
+                found.list = m                                        // starts with Toggle Feature Selection
+            else if (first && first.text === undefined)
+                found.feature = m                                     // starts with the toolbar row
         }
-        return null
+        return found
     }
 
     function _installFeatureMenuItem() {
-        if (_featureMenuItem) return
-        var menu = null
-        try { menu = _findFeatureMenu() } catch (e) {}
-        if (!menu) {
-            if (++_featureMenuTries < 10) featureMenuRetry.restart()
-            else iface.logMessage("GPX Appender: feature menu not found; Export Feature… not added")
-            return
+        if (_featureMenuItem && _featureListMenuItem) return
+        var menus = null
+        try { menus = _findFeatureMenus() } catch (e) {}
+        if (menus && menus.bar) _featureNavBar = menus.bar
+        if (!_featureMenuItem && menus && menus.feature) {
+            var item = exportFeatureMenuItemComponent.createObject(plugin)
+            menus.feature.insertItem(Math.max(0, menus.feature.count - 1), item)   // just above Delete Feature
+            _featureMenu = menus.feature
+            _featureMenuItem = item
         }
-        var item = exportFeatureMenuItemComponent.createObject(plugin)
-        menu.insertItem(Math.max(0, menu.count - 1), item)   // just above Delete Feature
-        _featureMenu = menu
-        _featureMenuItem = item
+        if (!_featureListMenuItem && menus && menus.list) {
+            var listItem = exportSelectedMenuItemComponent.createObject(plugin)
+            menus.list.insertItem(Math.min(3, menus.list.count), listItem)        // after Print Atlas Feature(s) to PDF
+            _featureListMenu = menus.list
+            _featureListMenuItem = listItem
+        }
+        if (_featureMenuItem && _featureListMenuItem) return
+        if (++_featureMenuTries < 10) featureMenuRetry.restart()
+        else iface.logMessage("GPX Appender: " + (_featureMenuItem ? "feature list menu" : "feature menu")
+                              + " not found; its Export entry was not added")
     }
 
-    // Open the Export view with only the feature shown in the feature form
-    // ticked, ready to save or share.
+    // "Export Feature…": the feature shown in the feature form.
     function exportFocusedFeature() {
         var form    = iface.findItemByObjectName("featureForm")
         var sel     = form ? form.selection : null
         var layer   = sel ? sel.focusedLayer : null
         var feature = sel ? sel.focusedFeature : null
         if (!layer || !feature) { mainWindow.displayToast(qsTr("No feature selected")); return }
+        _openQuickExport(layer, [feature], 0)
+    }
+
+    // "Export Selected Feature(s)…": every feature ticked in QField's feature
+    // list, in one file. A file holds one layer, so when the selection spans
+    // layers only the first layer's features are exported (and the rest
+    // counted in the summary).
+    function exportSelectedFeatures() {
+        var picked = _selectedListFeatures(_featureNavBar ? _featureNavBar.model : null)
+        if (!picked.layer || picked.features.length === 0) {
+            mainWindow.displayToast(qsTr("No features selected"))
+            return
+        }
+        _openQuickExport(picked.layer, picked.features, picked.otherLayers)
+    }
+
+    // The features ticked in QField's feature list (QfMultiFeatureListModel),
+    // in list order: {layer, features, otherLayers}. The rows are read so the
+    // features of the first selected layer can be told apart from the rest;
+    // selectedFeatures (no layers) is the fallback.
+    function _modelRole(name, fallback) {
+        try {
+            if (typeof QfMultiFeatureListModel !== "undefined" && QfMultiFeatureListModel[name] !== undefined)
+                return QfMultiFeatureListModel[name]
+        } catch (e) {}
+        return fallback
+    }
+    function _selectedListFeatures(model) {
+        var out = { layer: null, features: [], otherLayers: 0 }
+        if (!model) return out
+        out.layer = model.selectedLayer || null
+        if (!out.layer) return out
+        try {
+            var selRole   = _modelRole("FeatureSelectedRole", 258)   // Qt::UserRole + 2
+            var featRole  = _modelRole("FeatureRole",         260)
+            var layerRole = _modelRole("LayerRole",           262)
+            for (var i = 0; i < model.count; i++) {
+                var idx = model.index(i, 0)
+                if (!model.data(idx, selRole)) continue
+                var lyr = model.data(idx, layerRole)
+                if (lyr && lyr !== out.layer) { out.otherLayers++; continue }
+                var f = model.data(idx, featRole)
+                if (f) out.features.push(f)
+            }
+        } catch (e) {
+            out.features = []
+        }
+        if (out.features.length === 0) {
+            out.otherLayers = 0
+            var sf = model.selectedFeatures || []
+            for (var k = 0; k < sf.length; k++) out.features.push(sf[k])
+        }
+        return out
+    }
+
+    // Open the Export view for just these features of this layer: a summary
+    // of what will be exported, the file type and the file name.
+    function _openQuickExport(layer, features, otherLayers) {
         var gt = layer.geometryType ? layer.geometryType() : -1
         if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line
                 && !(gt === Qgis.GeometryType.Polygon && _hasQgisWriter)) {
             mainWindow.displayToast(qsTr("Only point and line features can be exported"))
             return
         }
+        var fids = [], names = []
+        for (var i = 0; i < features.length; i++) {
+            var f = features[i]
+            if (!f) continue
+            var fid = Number(f.id)
+            if (isNaN(fid) || fids.indexOf(fid) >= 0) continue
+            var name = ""
+            try { name = FeatureUtils.displayName(layer, f) } catch (e) {}
+            fids.push(fid)
+            names.push(String(name || "").trim())
+        }
+        if (fids.length === 0) { mainWindow.displayToast(qsTr("No feature selected")); return }
 
+        var labels = []
+        for (var j = 0; j < names.length; j++) labels.push(names[j] || qsTr("Feature %1").arg(fids[j]))
+        var summary
+        if (fids.length === 1) {
+            summary = qsTr("Feature: %1").arg(labels[0]) + "\n" + qsTr("Layer: %1").arg(layer.name)
+        } else {
+            var shown = 8
+            summary = qsTr("%1 features from %2:").arg(fids.length).arg(layer.name)
+                    + "\n• " + labels.slice(0, shown).join("\n• ")
+            if (labels.length > shown) summary += "\n" + qsTr("… and %1 more").arg(labels.length - shown)
+        }
+        if (otherLayers > 0)
+            summary += "\n" + qsTr("%1 selected feature(s) from other layers are not included: a file holds one layer.").arg(otherLayers)
+
+        _quickExport  = true
+        _quickLayer   = layer
+        _quickFids    = fids
+        _quickSummary = summary
         _isExportMode = true
         _lastExportedPath = ""
         exportStatusLabel.text = ""
         exportProgressBar.visible = false
-        refreshLayersForExport()
-        var idx = exportLayerSelector.model.indexOf(layer.name)
-        if (idx < 0) { mainWindow.displayToast(qsTr("Layer not found: %1").arg(layer.name)); return }
-        exportLayerSelector.currentIndex = idx      // reloads the checklist
-        loadExportFeatures()
-
-        // Tick only this feature and move it to the top of the list.
-        var fid = Number(feature.id)
-        for (var i = exportFeaturesModel.count - 1; i >= 0; i--)
-            exportFeaturesModel.setProperty(i, "checked", exportFeaturesModel.get(i).fid === fid)
-        for (var k = 0; k < exportFeaturesModel.count; k++) {
-            if (exportFeaturesModel.get(k).fid === fid) { exportFeaturesModel.move(k, 0, 1); break }
-        }
-
-        var name = ""
-        try { name = FeatureUtils.displayName(layer, feature) } catch (e) {}
-        name = String(name || "").trim() || (layer.name + "_" + fid)
-        exportFilenameField.text = name.replace(/[\\/:*?"<>|]/g, "_")
+        exportFeaturesModel.clear()
+        updateExportFormats()
+        var fileName = fids.length === 1 ? (names[0] || (layer.name + "_" + fids[0]))
+                                         : (layer.name + "_" + fids.length + "_features")
+        exportFilenameField.text = fileName.replace(/[\\/:*?"<>|]/g, "_")
         gpxDialog.open()
+    }
+
+    // Back to the full dialog: when it closes, and when the toolbar button
+    // opens it (in case that happens before the closing animation ends).
+    function _endQuickExport() {
+        if (!_quickExport) return
+        _quickExport = false
+        _quickLayer  = null
+        _quickFids   = []
+        exportFilenameField.text = ""
+    }
+
+    // The layer being exported: the quick-export layer, or the one picked
+    // under "Layer to export".
+    function _exportLayer() {
+        if (_quickExport) return _quickLayer
+        var layerName = exportLayerSelector.currentText
+        return layerName ? (qgisProject.mapLayersByName(layerName)[0] || null) : null
     }
 
     // ── Show on map: drawn on QField's map canvas ────────────────────────────
@@ -525,6 +660,7 @@ Item {
         onClosed: {
             progressBar.indeterminate = false
             progressBar.visible = false
+            _endQuickExport()
         }
 
         anchors.centerIn: parent
@@ -554,6 +690,7 @@ Item {
 
             // ── Import / Export toggle ────────────────────────────────────────
             RowLayout {
+                visible: !_quickExport
                 Layout.fillWidth: true
                 spacing: 4
                 Button {
@@ -909,9 +1046,22 @@ Item {
                 width: exportScrollView.availableWidth - 20
                 spacing: 12
 
-                Label { text: qsTr("Layer to export"); font: Theme.defaultFont; color: Theme.mainTextColor }
+                // ── What a quick export holds (from QField's feature menus) ──
+                Label {
+                    Layout.fillWidth: true
+                    visible: _quickExport
+                    text: _quickSummary
+                    font: Theme.defaultFont; color: Theme.mainTextColor
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    visible: !_quickExport
+                    text: qsTr("Layer to export"); font: Theme.defaultFont; color: Theme.mainTextColor
+                }
                 ComboBox {
                     id: exportLayerSelector
+                    visible: !_quickExport
                     Layout.fillWidth: true
                     model: []
                     font: Theme.defaultFont
@@ -926,6 +1076,7 @@ Item {
 
                 // ── Label field ───────────────────────────────────────────────
                 RowLayout {
+                    visible: !_quickExport
                     Layout.fillWidth: true
                     spacing: 6
                     Label { text: qsTr("Label field:"); font: Theme.tipFont; color: Theme.secondaryTextColor }
@@ -943,6 +1094,7 @@ Item {
 
                 // ── Feature checklist ─────────────────────────────────────────
                 RowLayout {
+                    visible: !_quickExport
                     Layout.fillWidth: true
                     Label {
                         id: exportFeaturesLabel
@@ -967,7 +1119,7 @@ Item {
                 // handles scrolling for the whole export tab.
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: exportFeaturesModel.count > 0
+                    visible: exportFeaturesModel.count > 0 && !_quickExport
                     spacing: 0
                     Repeater {
                         model: exportFeaturesModel
@@ -1866,6 +2018,7 @@ Item {
     function openOverlayForImport() {
         var src = _overlaySource
         if (!src) return
+        _endQuickExport()
         _isExportMode = false
         progressBar.visible = false
         _convertedFrom      = src.convertedFrom
@@ -2043,8 +2196,7 @@ Item {
     // (WGS 84; points and lines) plus, on QField 4.2+, formats written by
     // QGIS, which keep the layer's CRS and also take polygons.
     function updateExportFormats() {
-        var layerName = exportLayerSelector.currentText
-        var layer = layerName ? qgisProject.mapLayersByName(layerName)[0] : null
+        var layer = _exportLayer()
         var gt = (layer && layer.geometryType) ? layer.geometryType() : -1
         var pointOrLine = gt === Qgis.GeometryType.Point || gt === Qgis.GeometryType.Line
         var list = []
@@ -2092,6 +2244,7 @@ Item {
     // Load all layer features into the checklist model (called on layer/label-field change)
     function loadExportFeatures() {
         exportFeaturesModel.clear()
+        if (_quickExport) return          // the features come from QField's selection
         var layerName = exportLayerSelector.currentText
         if (!layerName) return
         var layer = qgisProject.mapLayersByName(layerName)[0]
@@ -2143,9 +2296,11 @@ Item {
     // "folder" (then Android's folder picker) — see _handOffExport().
     function startExport(action) {
         _exportAction = action || "save"
-        var layerName = exportLayerSelector.currentText
-        if (!layerName) { exportStatusLabel.text = qsTr("Please select a layer."); return }
-        var layer = qgisProject.mapLayersByName(layerName)[0]
+        if (!_quickExport && !exportLayerSelector.currentText) {
+            exportStatusLabel.text = qsTr("Please select a layer.")
+            return
+        }
+        var layer = _exportLayer()
         if (!layer) { exportStatusLabel.text = qsTr("Layer not found."); return }
 
         var fmt = exportFormatSelector.currentText   // see updateExportFormats()
@@ -2179,15 +2334,21 @@ Item {
     }
     function doExport(layer, gt, lCrs, wgs84, destPath, fallbackPath, fmt) {
         // ── Build the filter from the checklist ───────────────────────────────
-        // exportFeaturesModel contains { fid, wkt, label, checked } for every
+        // exportFeaturesModel contains { fid, label, checked } for every
         // feature. If everything is checked (or model is empty) → export all;
-        // otherwise only the checked feature ids.
+        // otherwise only the checked feature ids. A quick export takes just
+        // the feature(s) picked in QField.
         var checkedFids = {}
         var anyUnchecked = false
-        for (var mi = 0; mi < exportFeaturesModel.count; mi++) {
-            var item = exportFeaturesModel.get(mi)
-            if (item.checked) checkedFids[item.fid] = true
-            else              anyUnchecked = true
+        if (_quickExport) {
+            for (var qi = 0; qi < _quickFids.length; qi++) checkedFids[_quickFids[qi]] = true
+            anyUnchecked = true
+        } else {
+            for (var mi = 0; mi < exportFeaturesModel.count; mi++) {
+                var item = exportFeaturesModel.get(mi)
+                if (item.checked) checkedFids[item.fid] = true
+                else              anyUnchecked = true
+            }
         }
         var useFilter = anyUnchecked && Object.keys(checkedFids).length > 0
 
@@ -2199,7 +2360,7 @@ Item {
 
         // ── Formats written by QGIS (GDAL) ────────────────────────────────────
         if (_qgisWriterDrivers[fmt] !== undefined) {
-            if (exportFeaturesModel.count === 0) {
+            if (!_quickExport && exportFeaturesModel.count === 0) {
                 exportStatusLabel.text = qsTr("No features found in layer.")
                 exportProgressBar.visible = false
                 return
@@ -2226,11 +2387,28 @@ Item {
             return
         }
 
-        // ── Get all features (only reliable path in QField QML) ───────────────
-        layer.selectAll()
+        // ── Get the features ──────────────────────────────────────────────────
+        // Just the chosen ones when there is a filter; otherwise every
+        // feature, via a select-all (the only reliable path in older QField).
         var allFeatures = null
-        try { allFeatures = layer.selectedFeatures ? layer.selectedFeatures() : null } catch(e) {}
-        layer.removeSelection()
+        if (useFilter && typeof LayerUtils.createFeatureIteratorFromExpression === "function") {
+            try {
+                var fit = LayerUtils.createFeatureIteratorFromExpression(
+                              layer, "$id IN (" + Object.keys(checkedFids).join(",") + ")")
+                var picked = []
+                while (fit.hasNext()) picked.push(fit.next())
+                fit.close()
+                allFeatures = picked
+            } catch (ie) {
+                iface.logMessage("GPX Appender: feature iterator failed: " + ie)
+                allFeatures = null
+            }
+        }
+        if (allFeatures === null) {
+            layer.selectAll()
+            try { allFeatures = layer.selectedFeatures ? layer.selectedFeatures() : null } catch(e) {}
+            layer.removeSelection()
+        }
 
         if (!allFeatures || allFeatures.length === 0) {
             exportStatusLabel.text = qsTr("No features found in layer.")
