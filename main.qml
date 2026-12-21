@@ -498,6 +498,7 @@ Item {
                     currentIndex: Math.max(0, section.sources.indexOf(sourceTag))
                     onActivated: function(i) {
                         section.mappingModel.setProperty(rowIdx, "sourceTag", section.sources[i])
+                        plugin._mappingRevision++
                     }
                 }
             }
@@ -567,6 +568,7 @@ Item {
         property bool featureMenuEntry:     true   // Export Feature… in the feature form's ⋮ menu
         property bool featureListMenuEntry: true   // Export Selected Feature(s)… in the feature list's ⋮ menu
         property bool layerPanelEntry:      true   // Export Layer… in the layer panel (long-press a layer in the legend)
+        property bool importUpdateModes:    false  // Import's Mode choice: add new only / update / replace — see _prepareImportMode()
         property string recentImports:      "{}"   // recent import sources per project — see _addRecent()
     }
 
@@ -1206,6 +1208,86 @@ Item {
                 }
             }
 
+            // ── Import mode (Settings → Update / replace on import) ───────────
+            // How Import treats features already in the destination layer;
+            // features are matched on a layer field with a source on the
+            // Field Map. See _prepareImportMode().
+            GridLayout {
+                Layout.fillWidth: true
+                visible: gpxSettings.importUpdateModes
+                columns: 2
+                columnSpacing: 8
+                rowSpacing: 4
+                Label { text: qsTr("Mode"); font: Theme.defaultFont; color: Theme.mainTextColor }
+                ComboBox {
+                    id: importModeSelector
+                    Layout.fillWidth: true
+                    font: Theme.defaultFont
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [
+                        { value: "add",     text: qsTr("Add all") },
+                        { value: "addNew",  text: qsTr("Add new only") },
+                        { value: "upsert",  text: qsTr("Update + add") },
+                        { value: "update",  text: qsTr("Update only") },
+                        { value: "replace", text: qsTr("Replace layer contents") }
+                    ]
+                }
+                Label {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    text: plugin._importModeHint(plugin._importMode)
+                    font: Theme.tipFont; color: Theme.secondaryTextColor
+                    wrapMode: Text.Wrap
+                }
+                Label {
+                    visible: pointMatchSelector.visible
+                    text: qsTr("Match points on")
+                    font: Theme.defaultFont; color: Theme.mainTextColor
+                }
+                ComboBox {
+                    id: pointMatchSelector
+                    Layout.fillWidth: true
+                    visible: plugin._importMatches && pointLayerSelector.visible && pointLayerSelector.currentIndex > 0
+                    font: Theme.defaultFont
+                    property string chosen: ""
+                    model: { plugin._mappingRevision; return plugin._mappedFields(pointMappingModel) }
+                    displayText: count > 0 ? currentText : qsTr("(map a field first)")
+                    onModelChanged: Qt.callLater(function() { plugin._restoreMatchField(pointMatchSelector) })
+                    onActivated: chosen = currentText
+                }
+                Label {
+                    visible: lineMatchSelector.visible
+                    text: qsTr("Match lines on")
+                    font: Theme.defaultFont; color: Theme.mainTextColor
+                }
+                ComboBox {
+                    id: lineMatchSelector
+                    Layout.fillWidth: true
+                    visible: plugin._importMatches && lineLayerSelector.visible && lineLayerSelector.currentIndex > 0
+                    font: Theme.defaultFont
+                    property string chosen: ""
+                    model: { plugin._mappingRevision; return plugin._mappedFields(lineMappingModel) }
+                    displayText: count > 0 ? currentText : qsTr("(map a field first)")
+                    onModelChanged: Qt.callLater(function() { plugin._restoreMatchField(lineMatchSelector) })
+                    onActivated: chosen = currentText
+                }
+                CheckBox {
+                    id: importUpdateGeometry
+                    Layout.columnSpan: 2
+                    visible: plugin._importUpdates
+                    text: qsTr("Also move / redraw matched features")
+                    font: Theme.tipFont
+                }
+                CheckBox {
+                    id: importFillEmptyOnly
+                    Layout.columnSpan: 2
+                    visible: plugin._importUpdates
+                    text: qsTr("Only fill fields that are empty")
+                    font: Theme.tipFont
+                }
+            }
+
             // ── Tab bar ───────────────────────────────────────────────────────
             // Content and Field Map only have something to show once a file
             // (or clipboard text) is loaded: until then they are greyed out
@@ -1756,6 +1838,7 @@ Item {
         width: Math.min(parent.width - 20, 520)
 
         onAboutToShow: {
+            importModesSwitch.checked     = gpxSettings.importUpdateModes
             featureMenuSwitch.checked     = gpxSettings.featureMenuEntry
             featureListMenuSwitch.checked = gpxSettings.featureListMenuEntry
             layerPanelSwitch.checked      = gpxSettings.layerPanelEntry
@@ -1826,8 +1909,51 @@ Item {
                 font: Theme.tipFont; color: Theme.secondaryTextColor
                 wrapMode: Text.Wrap; opacity: 0.7
             }
+            Label {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                text: qsTr("Import:")
+                font: Theme.defaultFont; color: Theme.mainTextColor
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Update / replace on import — adds a Mode choice to Import that can change or delete features already in a layer")
+                    font: Theme.tipFont; color: Theme.mainTextColor
+                    wrapMode: Text.Wrap
+                }
+                Switch {
+                    id: importModesSwitch
+                    onToggled: {
+                        gpxSettings.importUpdateModes = checked
+                        if (!checked) importModeSelector.currentIndex = 0   // back to Add all
+                    }
+                }
+            }
         }
     }   // end settingsDialog
+
+    // Import → Mode: Replace layer contents asks first (see _askReplace()).
+    Dialog {
+        id: replaceConfirmDialog
+        parent: mainWindow.contentItem
+        title: qsTr("Replace layer contents?")
+        standardButtons: Dialog.Yes | Dialog.Cancel
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 20, 520)
+        property string message: ""
+        Label {
+            width: parent.width
+            text: replaceConfirmDialog.message
+            font: Theme.defaultFont; color: Theme.mainTextColor
+            wrapMode: Text.Wrap
+        }
+        onAccepted: plugin.startImport(true)
+    }
 
     // ══════════════════════════════════════════════════════════════════════════
     //  IMPORT logic
@@ -2262,6 +2388,7 @@ Item {
             model.append({ fieldName: names[i], sourceTag: autoMatchTagForField(names[i], sources) })
         if (isPoints) pointFieldNames = names
         else          lineFieldNames  = names
+        _mappingRevision++
     }
 
     function buildFieldMapping(content) {
@@ -2360,7 +2487,8 @@ Item {
         combo.currentIndex = idx >= 0 ? idx + 1 : (names.length > 0 ? 1 : 0)
     }
     // Import every kind the file contains into its chosen destination layer.
-    function startImport() {
+    // confirmed: Replace layer contents was confirmed (replaceConfirmDialog).
+    function startImport(confirmed) {
         var content = gpxTextArea.text.trim()
         if (!content) { statusLabel.text = qsTr("Please load or paste file content first."); return }
 
@@ -2374,12 +2502,16 @@ Item {
             statusLabel.text = qsTr("Choose a destination layer for the points and/or lines in this file.")
             return
         }
+        if (_importMode === "replace" && confirmed !== true) {
+            _askReplace(jobs, content)
+            return
+        }
 
         statusLabel.text = qsTr("Importing…")
         progressBar.indeterminate = true
         progressBar.visible = true
 
-        var report = [], total = 0
+        var report = [], total = 0, changes = 0
         for (var j = 0; j < jobs.length; j++) {
             var job  = jobs[j]
             var what = job.kind === "points" ? qsTr("point(s)") : qsTr("line(s)")
@@ -2387,15 +2519,27 @@ Item {
             if (!layer) { report.push(qsTr("Layer not found: %1").arg(job.layerName)); continue }
             _importFailedCount = 0
             var count = 0
+            var ctx = _prepareImportMode(layer, job.kind)
+            if (ctx && ctx.error) { report.push(ctx.error); continue }
+            _importCtx = ctx
             try {
                 count = job.kind === "lines" ? importAsLines(layer, content)
                                              : importAsPoints(layer, content)
             } catch (e) {
+                _importCtx = null
                 // Report the error rather than leaving the status stuck
                 report.push(qsTr("Import into '%1' failed: %2").arg(job.layerName).arg(String(e)))
                 continue
             }
+            _importCtx = null
             total += count
+            if (ctx) {
+                if (ctx.mode === "replace") _deleteReplaced(layer, ctx, count)
+                changes += count + ctx.updated + ctx.deleted
+                report.push(_importModeReport(job.layerName, what, ctx, count))
+                continue
+            }
+            changes += count
             if (count > 0) {
                 var line = qsTr("%1 %2 imported into '%3'.").arg(count).arg(what).arg(job.layerName)
                 if (_importFailedCount > 0)
@@ -2417,7 +2561,212 @@ Item {
         progressBar.indeterminate = false
         progressBar.value = 1.0
         statusLabel.text = report.join("\n")
-        if (total > 0) mainWindow.displayToast(qsTr("%1 feature(s) imported").arg(total))
+        if (_importMode === "add") {
+            if (total > 0) mainWindow.displayToast(qsTr("%1 feature(s) imported").arg(total))
+        } else if (changes > 0) {
+            mainWindow.displayToast(qsTr("Import finished — see the summary"))
+        }
+    }
+
+    // ── Import modes (Settings → Update / replace on import) ─────────────────
+    //   add      — every feature is added (the default; the only mode when
+    //              the setting is off)
+    //   addNew   — features whose Match on value is already in the layer are skipped
+    //   upsert   — those are updated instead; the rest are added
+    //   update   — those are updated; nothing is added
+    //   replace  — everything is added, then the layer's old features deleted
+    // A value matching more than one feature is ambiguous: those are left alone.
+    // Updates and deletions go through QField's feature model / LayerUtils, like
+    // edits made in QField (QFieldCloud records them; layer locks apply).
+    property var _importCtx:       null   // the running import's mode state, or null (add)
+    property int _mappingRevision: 0      // bumped when a Field Map changes (Match on lists mapped fields)
+    readonly property string _importMode: gpxSettings.importUpdateModes && importModeSelector.currentValue
+                                          ? importModeSelector.currentValue : "add"
+    readonly property bool _importMatches: _importMode === "addNew" || _importMode === "upsert" || _importMode === "update"
+    readonly property bool _importUpdates: _importMode === "upsert" || _importMode === "update"
+
+    function _importModeHint(mode) {
+        switch (mode) {
+        case "addNew":  return qsTr("Features whose Match on value is already in the layer are skipped, so importing the same file again doesn't add them twice.")
+        case "upsert":  return qsTr("Features already in the layer (same Match on value) get the file's values for the mapped fields; the rest are added.")
+        case "update":  return qsTr("Only features already in the layer (same Match on value) are changed; nothing is added.")
+        case "replace": return qsTr("The file's features are added, then everything that was in the layer before is deleted. You'll be asked to confirm.")
+        default:        return qsTr("Every feature in the file is added.")
+        }
+    }
+
+    // Layer fields with a source on a Field Map — the Match on choices.
+    function _mappedFields(model) {
+        var out = []
+        for (var i = 0; i < model.count; i++) {
+            var it = model.get(i)
+            if (it.sourceTag !== "(ignore)") out.push(it.fieldName)
+        }
+        return out
+    }
+    // Keep the user's Match on choice while it's still offered; otherwise
+    // prefer an id- or name-like field.
+    function _restoreMatchField(combo) {
+        var names = combo.model || []
+        var idx = combo.chosen ? names.indexOf(combo.chosen) : -1
+        var prefer = ["uuid", "guid", "globalid", "name", "id", "label", "title"]
+        for (var p = 0; p < prefer.length && idx < 0; p++) {
+            for (var i = 0; i < names.length; i++) {
+                if (String(names[i]).toLowerCase() === prefer[p]) { idx = i; break }
+            }
+        }
+        combo.currentIndex = idx >= 0 ? idx : (names.length > 0 ? 0 : -1)
+    }
+
+    // The value features are matched on: trimmed text, numbers compared as numbers.
+    function _matchKey(v) {
+        if (v === null || v === undefined) return ""
+        var s = String(v).trim()
+        if (/^-?\d+(\.\d+)?$/.test(s)) return String(Number(s))
+        return s
+    }
+    function _sameValue(a, b) {
+        var ea = a === null || a === undefined || String(a) === ""
+        var eb = b === null || b === undefined || String(b) === ""
+        if (ea || eb) return ea === eb
+        if (a instanceof Date) {
+            var t = Date.parse(String(b))
+            return !isNaN(t) && Math.abs(t - a.getTime()) < 1000
+        }
+        return _matchKey(a) === _matchKey(b)
+    }
+
+    // The mode state for one import job, null for a plain add, or { error }.
+    function _prepareImportMode(layer, kind) {
+        var mode = _importMode
+        if (mode === "add") return null
+        var what = kind === "lines" ? qsTr("lines") : qsTr("points")
+        var ctx = { mode: mode, fields: _mappedFields(kind === "lines" ? lineMappingModel : pointMappingModel),
+                    matchField: "", index: {}, oldFids: [],
+                    updateGeometry: importUpdateGeometry.checked, fillEmptyOnly: importFillEmptyOnly.checked,
+                    updated: 0, unchanged: 0, skipped: 0, notFound: 0, ambiguous: 0,
+                    deleted: 0, deleteFailed: 0, keptOld: false }
+        if (mode !== "replace") {
+            var mf = kind === "lines" ? lineMatchSelector.currentText : pointMatchSelector.currentText
+            if (!mf || ctx.fields.indexOf(mf) < 0)
+                return { error: qsTr("'%1': to match the %2, choose a Match on field — it needs a source on the Field Map tab.").arg(layer.name).arg(what) }
+            ctx.matchField = mf
+        }
+        // What is in the layer now: the old ids (replace), or the features by match value
+        var it = LayerUtils.createFeatureIterator(layer)
+        while (it.hasNext()) {
+            var f = it.next()
+            if (mode === "replace") { ctx.oldFids.push(f.id); continue }
+            var k = _matchKey(f.attribute(ctx.matchField))
+            if (k === "") continue
+            if (!ctx.index[k]) ctx.index[k] = []
+            ctx.index[k].push(f)
+        }
+        it.close()
+        return ctx
+    }
+
+    // Write one feature built from the file (attributes stamped from the
+    // Field Map). Returns true when it was added.
+    function _writeImported(layer, feat) {
+        var ctx = _importCtx
+        if (!ctx || ctx.mode === "add" || ctx.mode === "replace") return _createImported(feat)
+        var key  = _matchKey(feat.attribute(ctx.matchField))
+        var hits = key !== "" ? (ctx.index[key] || []) : []
+        if (hits.length > 0 && ctx.mode === "addNew") { ctx.skipped++; return false }
+        if (hits.length > 1) { ctx.ambiguous++; return false }
+        if (hits.length === 1) { _updateImported(ctx, hits[0], feat); return false }
+        if (ctx.mode === "update") { ctx.notFound++; return false }
+        return _createImported(feat)
+    }
+    function _createImported(feat) {
+        importFeatureModel.feature = feat
+        if (importFeatureModel.create()) return true
+        _importFailedCount++
+        return false
+    }
+    // Copy the file's values for the mapped fields (and optionally the
+    // geometry) onto the matching feature; a field with no value in the file
+    // keeps its value. Nothing is written when nothing differs.
+    function _updateImported(ctx, existing, feat) {
+        var changed = false
+        for (var i = 0; i < ctx.fields.length; i++) {
+            var name = ctx.fields[i]
+            var nv = feat.attribute(name)
+            if (nv === null || nv === undefined || String(nv) === "") continue
+            var ov = existing.attribute(name)
+            var empty = ov === null || ov === undefined || String(ov) === ""
+            if (ctx.fillEmptyOnly && !empty) continue
+            if (_sameValue(ov, nv)) continue
+            existing.setAttribute(name, nv)
+            changed = true
+        }
+        if (ctx.updateGeometry) {
+            var a = "", b = ""
+            try { a = existing.geometry.asWkt(); b = feat.geometry.asWkt() } catch (e) {}
+            if (!a || a !== b) { existing.geometry = feat.geometry; changed = true }
+        }
+        if (!changed) { ctx.unchanged++; return }
+        importFeatureModel.feature = existing
+        if (importFeatureModel.save()) ctx.updated++
+        else _importFailedCount++
+    }
+
+    // Replace layer contents: once every feature from the file is in, delete
+    // the ones that were there before. If any could not be added, nothing is
+    // deleted, so no data is lost. Like a delete in QField, records linked to
+    // a deleted feature through the project's relations go with it.
+    function _deleteReplaced(layer, ctx, added) {
+        if (added === 0 || _importFailedCount > 0) { ctx.keptOld = ctx.oldFids.length > 0; return }
+        for (var i = 0; i < ctx.oldFids.length; i++) {
+            var ok = false
+            try { ok = LayerUtils.deleteFeature(qgisProject, layer, ctx.oldFids[i], true) } catch (e) {}
+            if (ok) ctx.deleted++
+            else ctx.deleteFailed++
+        }
+    }
+
+    function _importModeReport(layerName, what, ctx, added) {
+        var parts = []
+        if (added > 0)          parts.push(qsTr("%1 added").arg(added))
+        if (ctx.updated > 0)    parts.push(qsTr("%1 updated").arg(ctx.updated))
+        if (ctx.unchanged > 0)  parts.push(qsTr("%1 already up to date").arg(ctx.unchanged))
+        if (ctx.skipped > 0)    parts.push(qsTr("%1 already in the layer (skipped)").arg(ctx.skipped))
+        if (ctx.notFound > 0)   parts.push(qsTr("%1 not in the layer (not added)").arg(ctx.notFound))
+        if (ctx.ambiguous > 0)  parts.push(qsTr("%1 matched more than one feature (left alone)").arg(ctx.ambiguous))
+        if (ctx.deleted > 0)    parts.push(qsTr("%1 old feature(s) deleted").arg(ctx.deleted))
+        if (_importFailedCount > 0) parts.push(qsTr("%1 could not be saved").arg(_importFailedCount))
+        var s = qsTr("'%1', %2: ").arg(layerName).arg(what)
+              + (parts.length > 0 ? parts.join(", ") : qsTr("nothing found to import")) + "."
+        if (ctx.keptOld)
+            s += " " + qsTr("Not every feature from the file could be added, so the %1 old feature(s) were kept — nothing was deleted.").arg(ctx.oldFids.length)
+        if (ctx.deleteFailed > 0)
+            s += " " + qsTr("%1 old feature(s) could not be deleted.").arg(ctx.deleteFailed)
+        if (_importFailedCount > 0)
+            s += " " + qsTr("Check required fields; details are in the QField message log.")
+        return s
+    }
+
+    // Replace layer contents: say what will happen and ask first.
+    function _askReplace(jobs, content) {
+        var lines = []
+        for (var j = 0; j < jobs.length; j++) {
+            var layer = qgisProject.mapLayersByName(jobs[j].layerName)[0]
+            if (!layer) continue
+            var have = 0
+            try {
+                var it = LayerUtils.createFeatureIterator(layer)
+                while (it.hasNext()) { it.next(); have++ }
+                it.close()
+            } catch (e) {}
+            var isLines  = jobs[j].kind === "lines"
+            var incoming = isLines ? parseFileLines(content).length : parseFilePoints(content).length
+            lines.push(qsTr("• '%1': its %2 feature(s) are replaced by the %3 %4 in the file.")
+                       .arg(layer.name).arg(have).arg(incoming).arg(isLines ? qsTr("line(s)") : qsTr("point(s)")))
+        }
+        replaceConfirmDialog.message = lines.join("\n") + "\n\n"
+                + qsTr("The file's features are added first; the old ones are deleted only if all of them were added. Records linked to the deleted features (e.g. in child tables) are deleted with them, as when deleting in QField. This can't be undone.")
+        replaceConfirmDialog.open()
     }
     // True when the layer's geometry type stores Z (PointZ = 1001,
     // LineStringZM = 3002, legacy 2.5D types flagged with 0x80000000).
@@ -2518,9 +2867,7 @@ Item {
                 if (!geom) continue
                 var feat = FeatureUtils.createBlankFeature(layer.fields, geom)
                 stampMappedFields(feat, p, pointMappingModel, pointFieldNames)
-                importFeatureModel.feature = feat
-                if (importFeatureModel.create()) count++
-                else _importFailedCount++
+                if (_writeImported(layer, feat)) count++
             } catch(e) {
                 iface.logMessage("GPX import point error: " + e)
             }
@@ -2540,9 +2887,7 @@ Item {
             var feat = buildLineFeature(layer, grp.points, grp.attrs.name || "", layerCrs)
             if (feat) {
                 stampMappedFields(feat, grp.attrs, lineMappingModel, lineFieldNames)
-                importFeatureModel.feature = feat
-                if (importFeatureModel.create()) count++
-                else _importFailedCount++
+                if (_writeImported(layer, feat)) count++
             }
         }
         return count

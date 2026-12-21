@@ -20,6 +20,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **Separate point and line destinations** — a file with both waypoints and tracks imports in one go: pick a layer under **Points →** and another under **Lines →**, or "(don't import)" to skip that kind. Only editable layers of the matching type are offered, and only the rows for what the file contains are shown:
   - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → the point destination; GPX track/route vertices are never turned into points
   - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → the line destination
+- **Update or replace instead of adding (optional, off by default)** — switch on **Update / replace on import** in the plugin's settings to get a **Mode** choice: **Add new only**, **Update + add**, **Update only** or **Replace layer contents**, with features matched on a field you choose. See [Updating or replacing features](#updating-or-replacing-features-optional)
 - **Field mapping** — choose which source field populates each layer field, with a separate mapping for each destination; auto-matched by name, fully editable per import. The list of sources depends on the loaded format:
   - GPX — the fixed tag set below
   - KML — `name`, `description`, plus any `<ExtendedData><Data name="...">` attribute names found in the file
@@ -89,6 +90,27 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
 4. Tap **Import now** (always visible below the tabs; the green **Import** at the top only switches between Import and Export mode) — the status shows how many points and lines went into each layer
 
+#### Updating or replacing features (optional)
+
+Normally every feature in the file is added to the layer. To change features that are already there instead, switch on **Update / replace on import** in the plugin's settings (see [Settings](#settings)). A **Mode** choice then appears under **Destination layers**:
+
+| Mode | What happens |
+|---|---|
+| **Add all** | Every feature in the file is added (the normal behaviour) |
+| **Add new only** | Features already in the layer are skipped, so importing the same file again doesn't add them twice |
+| **Update + add** | Features already in the layer get the file's values; the rest are added |
+| **Update only** | Only features already in the layer are changed; nothing is added |
+| **Replace layer contents** | The file's features are added, then everything that was in the layer before is deleted |
+
+- **Match points on / Match lines on** — which layer field decides that a feature is "already in the layer": a file feature and a layer feature match when that field has the same value. Only fields with a source on the **Field Map** are offered (e.g. `name`, or `uuid` if you map it from a file exported from this layer). Numbers match as numbers (`5` = `5.0`); text must match exactly, apart from leading/trailing spaces
+- A value that matches **more than one** feature in the layer is ambiguous: those features are left alone and counted in the summary
+- **Updating** writes the file's values into the mapped fields only. A field with no value in the file keeps its value, and nothing is written for a feature whose values are already the same, so unchanged features don't create edits (or QFieldCloud changes)
+  - **Also move / redraw matched features** — also replace the geometry with the file's (off: positions and shapes stay as they are)
+  - **Only fill fields that are empty** — leave values that are already filled in
+- **Replace layer contents** asks for confirmation first, showing how many features will go. The file's features are added before anything is deleted, and the old ones are deleted only if all of them were added. As when deleting in QField, records linked to a deleted feature through the project's relations (e.g. child tables) are deleted with it. This can't be undone
+- Updates and deletions are made the same way as edits in QField, so layer locks apply and QFieldCloud records them
+- The status lists what happened for each layer, e.g. `'Waypoints', point(s): 2 added, 5 updated, 12 already up to date.`
+
 To look at a file without importing it, load it (step 1) and tap **Show on map** instead. The dialog closes, the map zooms to the file, and its lines and points are drawn in purple (points labelled with their names). The label at the top of the map names the file: tap the name to zoom back to it, the eye to hide or show it, the down arrow to open the dialog with it loaded (pick the destination layers and tap **Import now** to keep it), or ✕ to remove it. While a file is shown, the toolbar button also opens the dialog with it loaded. Showing another file replaces it.
 
 #### File content → destination rules
@@ -129,6 +151,8 @@ QField has no official way for plugins to add to these menus or the layer panel,
 ### Settings
 
 In QField's plugin list (main menu → **Plugin Manager**), tap the settings button next to GPX Appender to switch **Export Feature…** and **Export Selected Feature(s)…** (QField's ⋮ menus) and **Export Layer…** (the layer panel) on or off. All are on by default; the change applies straight away and is remembered.
+
+The same dialog has **Update / replace on import** (off by default), which adds the **Mode** choice to Import — see [Updating or replacing features](#updating-or-replacing-features-optional).
 
 ---
 
