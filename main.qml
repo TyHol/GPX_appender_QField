@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Qt.labs.folderlistmodel
 import org.qfield
 import org.qgis
+import QtCore
 import Theme
 import "qrc:/qml" as QFieldItems
 
@@ -150,6 +151,45 @@ Item {
     // files as generic binary, and a narrower filter would hide them.
     function browseDeviceGpxFile() {
         _gpxResourceSource = platformUtilities.getFile(_pickerTempDir(), "{filename}", "*/*", plugin)
+    }
+
+    // Browse… → Device folders… (Other folder… on desktop). Prefer QField's
+    // picker: it reaches any folder (incl. Android's Downloads) and copies the
+    // file into the project so it can be read. Android/iOS always need it
+    // (sandboxed storage); on desktop, older QField builds without it fall
+    // back to the Qt dialog.
+    function browseOtherFile() {
+        var usePicker = Qt.platform.os === "android" || Qt.platform.os === "ios"
+        try {
+            usePicker = usePicker || !!(platformUtilities.capabilities & PlatformUtilities.FilePicker)
+        } catch (e) {}
+        if (usePicker)
+            browseDeviceGpxFile()
+        else
+            gpxFileDialog.open()
+    }
+
+    // Browse… → Clipboard: paste into the Content tab and load it from there.
+    function pasteFromClipboard() {
+        progressBar.indeterminate = true
+        progressBar.visible = true
+        gpxTextArea.selectAll()
+        gpxTextArea.paste()
+        Qt.callLater(function() {
+            progressBar.indeterminate = false
+            progressBar.visible = false
+            if (gpxTextArea.text.trim().length > 0) {
+                _loadedName = qsTr("Pasted text")
+                _convertedFrom = ""
+                fileLabel.text = qsTr("Pasted from the clipboard")
+                gpxTextArea.cursorPosition = 0
+                _importedFormat = detectFormatFromContent(gpxTextArea.text)
+                onFileLoaded(gpxTextArea.text)
+                importTabBar.currentIndex = 1  // jump to Content tab
+            } else {
+                mainWindow.displayToast(qsTr("The clipboard is empty"))
+            }
+        })
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -335,7 +375,21 @@ Item {
     property bool   _quickExport:  false
     property var    _quickLayer:   null
     property var    _quickFids:    []
-    property string _quickSummary: ""
+    property string _exportSummary: ""   // what the export options dialog will export
+    property string _autoFileName:  ""   // file name the plugin filled in (replaced when the layer changes)
+
+    // ── Settings (the button next to the plugin in QField's plugin list) ─────
+    Settings {
+        id: gpxSettings
+        category: "GPXAppender"
+        property bool featureMenuEntry:     true   // Export Feature… in the feature form's ⋮ menu
+        property bool featureListMenuEntry: true   // Export Selected Feature(s)… in the feature list's ⋮ menu
+    }
+
+    // Called by QField's plugin manager; having it shows the settings button.
+    function configure() {
+        settingsDialog.open()
+    }
 
     Component {
         id: exportFeatureMenuItemComponent
@@ -405,27 +459,48 @@ Item {
         return found
     }
 
+    // Adds the entries switched on in the settings (both, by default).
     function _installFeatureMenuItem() {
-        if (_featureMenuItem && _featureListMenuItem) return
+        var wantFeature = gpxSettings.featureMenuEntry
+        var wantList    = gpxSettings.featureListMenuEntry
+        var done = function() {
+            return (!wantFeature || !!_featureMenuItem) && (!wantList || !!_featureListMenuItem)
+        }
+        if (done()) return
         var menus = null
         try { menus = _findFeatureMenus() } catch (e) {}
         if (menus && menus.bar) _featureNavBar = menus.bar
-        if (!_featureMenuItem && menus && menus.feature) {
+        if (wantFeature && !_featureMenuItem && menus && menus.feature) {
             var item = exportFeatureMenuItemComponent.createObject(plugin)
             menus.feature.insertItem(Math.max(0, menus.feature.count - 1), item)   // just above Delete Feature
             _featureMenu = menus.feature
             _featureMenuItem = item
         }
-        if (!_featureListMenuItem && menus && menus.list) {
+        if (wantList && !_featureListMenuItem && menus && menus.list) {
             var listItem = exportSelectedMenuItemComponent.createObject(plugin)
             menus.list.insertItem(Math.min(3, menus.list.count), listItem)        // after Print Atlas Feature(s) to PDF
             _featureListMenu = menus.list
             _featureListMenuItem = listItem
         }
-        if (_featureMenuItem && _featureListMenuItem) return
+        if (done()) return
         if (++_featureMenuTries < 10) featureMenuRetry.restart()
-        else iface.logMessage("GPX Appender: " + (_featureMenuItem ? "feature list menu" : "feature menu")
+        else iface.logMessage("GPX Appender: " + (wantFeature && !_featureMenuItem ? "feature menu" : "feature list menu")
                               + " not found; its Export entry was not added")
+    }
+
+    // After a settings change: take out the entries switched off and add the
+    // ones switched on. (Menu.removeItem() also destroys the item.)
+    function _applyMenuSettings() {
+        if (!gpxSettings.featureMenuEntry && _featureMenuItem) {
+            try { _featureMenu.removeItem(_featureMenuItem) } catch (e) { _featureMenuItem.destroy() }
+            _featureMenuItem = null
+        }
+        if (!gpxSettings.featureListMenuEntry && _featureListMenuItem) {
+            try { _featureListMenu.removeItem(_featureListMenuItem) } catch (e) { _featureListMenuItem.destroy() }
+            _featureListMenuItem = null
+        }
+        _featureMenuTries = 0
+        _installFeatureMenuItem()
     }
 
     // "Export Feature…": the feature shown in the feature form.
@@ -490,8 +565,8 @@ Item {
         return out
     }
 
-    // Open the Export view for just these features of this layer: a summary
-    // of what will be exported, the file type and the file name.
+    // Open the export options for just these features of this layer: a
+    // summary of what will be exported, the file type and the file name.
     function _openQuickExport(layer, features, otherLayers) {
         var gt = layer.geometryType ? layer.geometryType() : -1
         if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line
@@ -526,24 +601,48 @@ Item {
         if (otherLayers > 0)
             summary += "\n" + qsTr("%1 selected feature(s) from other layers are not included: a file holds one layer.").arg(otherLayers)
 
-        _quickExport  = true
-        _quickLayer   = layer
-        _quickFids    = fids
-        _quickSummary = summary
-        _isExportMode = true
+        _quickExport   = true
+        _quickLayer    = layer
+        _quickFids     = fids
+        _exportSummary = summary
         _lastExportedPath = ""
         exportStatusLabel.text = ""
         exportProgressBar.visible = false
-        exportFeaturesModel.clear()
         updateExportFormats()
         var fileName = fids.length === 1 ? (names[0] || (layer.name + "_" + fids[0]))
                                          : (layer.name + "_" + fids.length + "_features")
         exportFilenameField.text = fileName.replace(/[\\/:*?"<>|]/g, "_")
-        gpxDialog.open()
+        exportOptionsDialog.open()
     }
 
-    // Back to the full dialog: when it closes, and when the toolbar button
-    // opens it (in case that happens before the closing animation ends).
+    // Export… in the Export view: on to the file type, file name and
+    // destination for the ticked features.
+    function openExportOptions() {
+        var layer = _exportLayer()
+        if (!layer) { mainWindow.displayToast(qsTr("Choose a layer to export")); return }
+        var total = exportFeaturesModel.count, ticked = 0
+        for (var i = 0; i < total; i++) if (exportFeaturesModel.get(i).checked) ticked++
+        if (total === 0) { mainWindow.displayToast(qsTr("%1 has no features to export").arg(layer.name)); return }
+        if (ticked === 0) { mainWindow.displayToast(qsTr("Tick at least one feature to export")); return }
+        _exportSummary = ticked === total
+                ? qsTr("All %1 feature(s) of %2").arg(total).arg(layer.name)
+                : qsTr("%1 of the %2 features of %3").arg(ticked).arg(total).arg(layer.name)
+        _lastExportedPath = ""
+        exportStatusLabel.text = ""
+        exportProgressBar.visible = false
+        updateExportFormats()
+        // Name the file after the layer, unless the user typed a name.
+        var fn = exportFilenameField.text.trim()
+        if (!fn || fn === _autoFileName) {
+            _autoFileName = layer.name.replace(/[\\/:*?"<>|]/g, "_")
+            exportFilenameField.text = _autoFileName
+        }
+        exportOptionsDialog.open()
+    }
+
+    // When the export options close after a quick export, and when the
+    // toolbar button opens the main dialog (in case that happens before the
+    // closing animation ends).
     function _endQuickExport() {
         if (!_quickExport) return
         _quickExport = false
@@ -660,7 +759,6 @@ Item {
         onClosed: {
             progressBar.indeterminate = false
             progressBar.visible = false
-            _endQuickExport()
         }
 
         anchors.centerIn: parent
@@ -690,7 +788,6 @@ Item {
 
             // ── Import / Export toggle ────────────────────────────────────────
             RowLayout {
-                visible: !_quickExport
                 Layout.fillWidth: true
                 spacing: 4
                 Button {
@@ -711,9 +808,6 @@ Item {
                         refreshLayersForExport()
                         exportStatusLabel.text = ""
                         exportProgressBar.visible = false
-                        var ln = exportLayerSelector.currentText
-                        if (ln && exportFilenameField.text.trim() === "")
-                            exportFilenameField.text = ln.replace(/[\\/:*?"<>|]/g, "_")
                     }
                 }
             }
@@ -783,13 +877,18 @@ Item {
             }
 
             // ── Tab bar ───────────────────────────────────────────────────────
+            // Content and Field Map only have something to show once a file
+            // (or clipboard text) is loaded: until then they are greyed out
+            // and the File tab stays in front.
             TabBar {
                 id: importTabBar
                 Layout.fillWidth: true
                 font: Theme.tipFont
+                property bool contentLoaded: _contentLoaded
+                onContentLoadedChanged: if (!contentLoaded) currentIndex = 0
                 TabButton { text: qsTr("File") }
-                TabButton { text: qsTr("Content") }
-                TabButton { text: qsTr("Field Map") }
+                TabButton { text: qsTr("Content");   enabled: _contentLoaded }
+                TabButton { text: qsTr("Field Map"); enabled: _contentLoaded }
             }
 
             // ── Tab pages ────────────────────────────────────────────────────
@@ -802,53 +901,18 @@ Item {
                     width: parent.width
                     spacing: 10
 
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("From project folder:")
-                        font: Theme.tipFont; color: Theme.secondaryTextColor
-                    }
-                    ComboBox {
-                        id: gpxFileCombo
-                        Layout.fillWidth: true
-                        font: Theme.defaultFont
-                        model: gpxFilesModel
-                        textRole: "displayName"
-                        enabled: gpxFilesModel.count > 0
-                        displayText: gpxFilesModel.count > 0 ? currentText
-                                                             : qsTr("(no supported files found)")
-                        onActivated: {
-                            if (currentIndex >= 0 && currentIndex < gpxFilesModel.count) {
-                                var fp = gpxFilesModel.get(currentIndex).filePath
-                                if (fp) readAndLoadGpxFile(fp)
-                            }
-                        }
-                    }
-                    Label {
-                        text: qsTr("— or browse —")
-                        font: Theme.tipFont; color: Theme.secondaryTextColor
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                    }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
                         Button {
+                            id: browseButton
                             text: qsTr("Browse…")
                             font: Theme.defaultFont
-                            // Prefer QField's picker: it reaches any folder (incl.
-                            // Android's Downloads) and copies the file into the
-                            // project so it can be read. Android/iOS always need
-                            // it (sandboxed storage); on desktop, older QField
-                            // builds without it fall back to the Qt dialog.
+                            // Where from: the project folder, any folder on the
+                            // device, or the clipboard — see importSourceMenu.
                             onClicked: {
-                                var usePicker = Qt.platform.os === "android" || Qt.platform.os === "ios"
-                                try {
-                                    usePicker = usePicker || !!(platformUtilities.capabilities & PlatformUtilities.FilePicker)
-                                } catch (e) {}
-                                if (usePicker)
-                                    browseDeviceGpxFile()
-                                else
-                                    gpxFileDialog.open()
+                                refreshGpxFolder()
+                                importSourceMenu.popup(browseButton, 0, browseButton.height)
                             }
                         }
                         Label {
@@ -864,30 +928,51 @@ Item {
                         Layout.fillWidth: true
                         font: Theme.tipFont; color: Theme.secondaryTextColor
                         wrapMode: Text.Wrap; opacity: 0.7
-                        text: qsTr("Browse… can open files from anywhere on the device, e.g. Downloads, SD card or cloud storage.")
+                        text: qsTr("Browse… opens a file from the project folder or from anywhere on the device (Downloads, SD card, cloud storage), or takes GPX, KML, GeoJSON or CSV text from the clipboard.")
                               + (_canReadOgr ? " " + qsTr("A Shapefile or MapInfo file is several files: zip them and pick the .zip.") : "")
                     }
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("📋  Paste from clipboard")
-                        font: Theme.defaultFont
-                        onClicked: {
-                            progressBar.indeterminate = true
-                            progressBar.visible = true
-                            gpxTextArea.selectAll()
-                            gpxTextArea.paste()
-                            Qt.callLater(function() {
-                                progressBar.indeterminate = false
-                                progressBar.visible = false
-                                if (gpxTextArea.text.trim().length > 0) {
-                                    _loadedName = qsTr("Pasted text")
-                                    _convertedFrom = ""
-                                    gpxTextArea.cursorPosition = 0
-                                    _importedFormat = detectFormatFromContent(gpxTextArea.text)
-                                    onFileLoaded(gpxTextArea.text)
-                                    importTabBar.currentIndex = 1  // jump to Content tab
-                                }
-                            })
+
+                    // Browse… → where to load from
+                    Menu {
+                        id: importSourceMenu
+                        width: Math.min(mainWindow.width - 40, 320)
+                        MenuItem {
+                            text: qsTr("Project folder…")
+                            font: Theme.defaultFont
+                            onTriggered: projectFilesMenu.popup(browseButton, 0, browseButton.height)
+                        }
+                        MenuItem {
+                            text: _isMobile ? qsTr("Device folders…") : qsTr("Other folder…")
+                            font: Theme.defaultFont
+                            onTriggered: plugin.browseOtherFile()
+                        }
+                        MenuItem {
+                            text: qsTr("Clipboard")
+                            font: Theme.defaultFont
+                            onTriggered: plugin.pasteFromClipboard()
+                        }
+                    }
+                    // Project folder… → the supported files found in the
+                    // project folder and its sub-folders (gpxFilesModel)
+                    Menu {
+                        id: projectFilesMenu
+                        width: Math.min(mainWindow.width - 40, 480)
+                        Instantiator {
+                            model: gpxFilesModel
+                            delegate: MenuItem {
+                                text: model.displayName
+                                font: Theme.defaultFont
+                                onTriggered: plugin.readAndLoadGpxFile(model.filePath)
+                            }
+                            onObjectAdded: (index, object) => projectFilesMenu.insertItem(index, object)
+                            onObjectRemoved: (index, object) => projectFilesMenu.removeItem(object)
+                        }
+                        MenuItem {
+                            text: qsTr("No supported files in the project folder")
+                            font: Theme.tipFont
+                            enabled: false
+                            visible: gpxFilesModel.count === 0
+                            height: visible ? implicitHeight : 0
                         }
                     }
                 }   // end Tab 0
@@ -1046,22 +1131,9 @@ Item {
                 width: exportScrollView.availableWidth - 20
                 spacing: 12
 
-                // ── What a quick export holds (from QField's feature menus) ──
-                Label {
-                    Layout.fillWidth: true
-                    visible: _quickExport
-                    text: _quickSummary
-                    font: Theme.defaultFont; color: Theme.mainTextColor
-                    wrapMode: Text.Wrap
-                }
-
-                Label {
-                    visible: !_quickExport
-                    text: qsTr("Layer to export"); font: Theme.defaultFont; color: Theme.mainTextColor
-                }
+                Label { text: qsTr("Layer to export"); font: Theme.defaultFont; color: Theme.mainTextColor }
                 ComboBox {
                     id: exportLayerSelector
-                    visible: !_quickExport
                     Layout.fillWidth: true
                     model: []
                     font: Theme.defaultFont
@@ -1069,14 +1141,11 @@ Item {
                         updateExportFormats()
                         updateExportLabelSelector()
                         loadExportFeatures()
-                        if (exportFilenameField.text.trim() === "" && currentText !== "")
-                            exportFilenameField.text = currentText.replace(/[\\/:*?"<>|]/g, "_")
                     }
                 }
 
                 // ── Label field ───────────────────────────────────────────────
                 RowLayout {
-                    visible: !_quickExport
                     Layout.fillWidth: true
                     spacing: 6
                     Label { text: qsTr("Label field:"); font: Theme.tipFont; color: Theme.secondaryTextColor }
@@ -1094,7 +1163,6 @@ Item {
 
                 // ── Feature checklist ─────────────────────────────────────────
                 RowLayout {
-                    visible: !_quickExport
                     Layout.fillWidth: true
                     Label {
                         id: exportFeaturesLabel
@@ -1119,7 +1187,7 @@ Item {
                 // handles scrolling for the whole export tab.
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: exportFeaturesModel.count > 0 && !_quickExport
+                    visible: exportFeaturesModel.count > 0
                     spacing: 0
                     Repeater {
                         model: exportFeaturesModel
@@ -1132,107 +1200,250 @@ Item {
                         }
                     }
                 }
-
-                // ── File type ──────────────────────────────────────────────────
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-                    Label { text: qsTr("File type:"); font: Theme.defaultFont; color: Theme.mainTextColor }
-                    ComboBox {
-                        id: exportFormatSelector
-                        Layout.fillWidth: true
-                        font: Theme.defaultFont
-                        model: []   // set per layer — see updateExportFormats()
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: text !== ""
-                    font: Theme.tipFont; color: Theme.secondaryTextColor
-                    wrapMode: Text.Wrap; opacity: 0.7
-                    text: exportFormatHint(exportFormatSelector.currentText)
-                }
-
-                // ── File name ─────────────────────────────────────────────────
-                Label {
-                    text: qsTr("File name")
-                    font: Theme.defaultFont; color: Theme.mainTextColor
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    TextField {
-                        id: exportFilenameField
-                        Layout.fillWidth: true
-                        font: Theme.defaultFont
-                        placeholderText: qsTr("e.g. my_track")
-                    }
-                    Label {
-                        text: extForFormat(exportFormatSelector.currentText)
-                        font: Theme.defaultFont; color: Theme.secondaryTextColor
-                    }
-                }
-                Label {
-                    Layout.fillWidth: true
-                    font: Theme.tipFont; color: Theme.secondaryTextColor
-                    wrapMode: Text.Wrap; opacity: 0.7
-                    text: _isMobile
-                          ? qsTr("Save to project keeps the file in the project folder. Share… also sends it to an app (WhatsApp, email, Drive…); Save to folder… also puts a copy in a folder you pick (Android won't allow Download itself — create or pick a folder inside it).")
-                          : qsTr("Save to project keeps the file in the project folder. Copy to folder… also puts a copy in a folder you pick.")
-                }
             }   // end exportContent ColumnLayout
             }   // end exportScrollView
 
-                // ── Export actions (outside the scroll area: always visible) ──
-                // Every action first saves the file in the project folder (the
-                // only place plugins may write); Share… and Save to folder…
-                // then hand that file to the OS — see _handOffExport().
+                // ── Export… (outside the scroll area: always visible) ─────────
+                // The file type, file name and where the file goes come next,
+                // in exportOptionsDialog, so they are never buried below a long
+                // feature list.
                 Button {
-                    id: exportButton2
+                    id: exportNextButton
                     Layout.fillWidth: true
-                    text: qsTr("Save to project")
+                    text: qsTr("Export…")
                     font: Theme.defaultFont
-                    enabled: _canExport
-                    onClicked: startExport("save")
+                    enabled: exportLayerSelector.currentIndex >= 0
+                    onClicked: plugin.openExportOptions()
                 }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    visible: _canSendFile || _canExportToFolder
-                    Button {
-                        Layout.fillWidth: true
-                        visible: _canSendFile
-                        text: _isMobile ? qsTr("Share…") : qsTr("Copy to folder…")
-                        font: Theme.defaultFont
-                        enabled: _canExport
-                        onClicked: startExport("send")
-                    }
-                    Button {
-                        Layout.fillWidth: true
-                        visible: _canExportToFolder
-                        text: qsTr("Save to folder…")
-                        font: Theme.defaultFont
-                        enabled: _canExport
-                        onClicked: startExport("folder")
-                    }
-                }
-                ProgressBar {
-                    id: exportProgressBar
-                    Layout.fillWidth: true
-                    visible: false
-                    from: 0; to: 1; value: 0
-                    indeterminate: false
-                }
-                Label {
-                    id: exportStatusLabel
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    font: Theme.tipFont; color: Theme.secondaryTextColor
-                    text: ""
-                }            }   // end export ColumnLayout
+            }   // end export ColumnLayout
 
         }   // end outer ColumnLayout
     }   // end gpxDialog
+
+    // ══════════════════════════════════════════════════════════════════════════
+    //  Export options: file type, file name and where the file goes
+    //  The second step of an export: opened by Export… in the Export view (for
+    //  the ticked features) or straight from QField's feature menus (quick
+    //  export, see _openQuickExport()).
+    // ══════════════════════════════════════════════════════════════════════════
+    Dialog {
+        id: exportOptionsDialog
+        parent: mainWindow.contentItem
+        title: qsTr("Export")
+        standardButtons: Dialog.Close
+        closePolicy: Popup.CloseOnEscape
+        modal: true
+
+        anchors.centerIn: parent
+        width:  parent.width - 20
+        height: Math.min(implicitHeight, parent.height - Theme.popupScreenEdgeMargin * 2)
+
+        // From the Export view this goes back to the feature list.
+        onAboutToShow: {
+            var b = standardButton(Dialog.Close)
+            if (b) b.text = _quickExport ? qsTr("Close") : qsTr("Back")
+        }
+        onClosed: _endQuickExport()
+
+        ColumnLayout {
+            anchors.left:  parent.left
+            anchors.right: parent.right
+            spacing: 12
+
+            ScrollView {
+                id: exportOptionsScrollView
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(exportOptionsContent.implicitHeight, mainWindow.height * 0.45)
+                clip: true
+                // contentWidth = visible width: scroll up/down only, never sideways
+                contentWidth: availableWidth
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                ScrollBar.vertical.policy:   ScrollBar.AsNeeded
+
+                ColumnLayout {
+                    id: exportOptionsContent
+                    // Fixed gap for the scroll bar (see exportContent).
+                    width: exportOptionsScrollView.availableWidth - 20
+                    spacing: 12
+
+                    // ── What is being exported ────────────────────────────────
+                    Label {
+                        Layout.fillWidth: true
+                        text: _exportSummary
+                        font: Theme.defaultFont; color: Theme.mainTextColor
+                        wrapMode: Text.Wrap
+                    }
+
+                    // ── File type ─────────────────────────────────────────────
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Label { text: qsTr("File type:"); font: Theme.defaultFont; color: Theme.mainTextColor }
+                        ComboBox {
+                            id: exportFormatSelector
+                            Layout.fillWidth: true
+                            font: Theme.defaultFont
+                            model: []   // set per layer — see updateExportFormats()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        font: Theme.tipFont; color: Theme.secondaryTextColor
+                        wrapMode: Text.Wrap; opacity: 0.7
+                        text: exportFormatHint(exportFormatSelector.currentText)
+                    }
+
+                    // ── File name ─────────────────────────────────────────────
+                    Label {
+                        text: qsTr("File name")
+                        font: Theme.defaultFont; color: Theme.mainTextColor
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        TextField {
+                            id: exportFilenameField
+                            Layout.fillWidth: true
+                            font: Theme.defaultFont
+                            placeholderText: qsTr("e.g. my_track")
+                        }
+                        Label {
+                            text: extForFormat(exportFormatSelector.currentText)
+                            font: Theme.defaultFont; color: Theme.secondaryTextColor
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        font: Theme.tipFont; color: Theme.secondaryTextColor
+                        wrapMode: Text.Wrap; opacity: 0.7
+                        text: _isMobile
+                              ? qsTr("Save to project keeps the file in the project folder. Share… also sends it to an app (WhatsApp, email, Drive…); Save to folder… also puts a copy in a folder you pick (Android won't allow Download itself — create or pick a folder inside it).")
+                              : qsTr("Save to project keeps the file in the project folder. Copy to folder… also puts a copy in a folder you pick.")
+                    }
+                }
+            }
+
+            // ── Actions (outside the scroll area: always visible) ─────────────
+            // Every action first saves the file in the project folder (the only
+            // place plugins may write); Share… and Save to folder… then hand
+            // that file to the OS — see _handOffExport().
+            Button {
+                Layout.fillWidth: true
+                text: qsTr("Save to project")
+                font: Theme.defaultFont
+                enabled: _canExport
+                onClicked: startExport("save")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: _canSendFile || _canExportToFolder
+                Button {
+                    Layout.fillWidth: true
+                    visible: _canSendFile
+                    text: _isMobile ? qsTr("Share…") : qsTr("Copy to folder…")
+                    font: Theme.defaultFont
+                    enabled: _canExport
+                    onClicked: startExport("send")
+                }
+                Button {
+                    Layout.fillWidth: true
+                    visible: _canExportToFolder
+                    text: qsTr("Save to folder…")
+                    font: Theme.defaultFont
+                    enabled: _canExport
+                    onClicked: startExport("folder")
+                }
+            }
+            ProgressBar {
+                id: exportProgressBar
+                Layout.fillWidth: true
+                visible: false
+                from: 0; to: 1; value: 0
+                indeterminate: false
+            }
+            Label {
+                id: exportStatusLabel
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font: Theme.tipFont; color: Theme.secondaryTextColor
+                text: ""
+            }
+        }
+    }   // end exportOptionsDialog
+
+    // ══════════════════════════════════════════════════════════════════════════
+    //  Settings — opened from QField's plugin list (see configure())
+    // ══════════════════════════════════════════════════════════════════════════
+    Dialog {
+        id: settingsDialog
+        parent: mainWindow.contentItem
+        title: qsTr("GPX Appender settings")
+        standardButtons: Dialog.Close
+        modal: true
+
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 20, 520)
+
+        onAboutToShow: {
+            featureMenuSwitch.checked     = gpxSettings.featureMenuEntry
+            featureListMenuSwitch.checked = gpxSettings.featureListMenuEntry
+        }
+
+        ColumnLayout {
+            anchors.left:  parent.left
+            anchors.right: parent.right
+            spacing: 8
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Add to QField's ⋮ menus:")
+                font: Theme.defaultFont; color: Theme.mainTextColor
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Export Feature… — in an open feature's menu")
+                    font: Theme.tipFont; color: Theme.mainTextColor
+                    wrapMode: Text.Wrap
+                }
+                Switch {
+                    id: featureMenuSwitch
+                    onToggled: {
+                        gpxSettings.featureMenuEntry = checked
+                        plugin._applyMenuSettings()
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Export Selected Feature(s)… — in the feature list's menu")
+                    font: Theme.tipFont; color: Theme.mainTextColor
+                    wrapMode: Text.Wrap
+                }
+                Switch {
+                    id: featureListMenuSwitch
+                    onToggled: {
+                        gpxSettings.featureListMenuEntry = checked
+                        plugin._applyMenuSettings()
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Switch these off to leave QField's menus as they are. Exporting is always available from the GPX Appender button.")
+                font: Theme.tipFont; color: Theme.secondaryTextColor
+                wrapMode: Text.Wrap; opacity: 0.7
+            }
+        }
+    }   // end settingsDialog
 
     // ══════════════════════════════════════════════════════════════════════════
     //  IMPORT logic

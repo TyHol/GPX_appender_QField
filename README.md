@@ -11,10 +11,11 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 ### Import
 - **Multiple formats, auto-detected** — GPX (`.gpx`), KML (`.kml`), GeoJSON (`.geojson`/`.json`) and CSV (`.csv`) are read as text; KMZ (`.kmz`), GeoPackage (`.gpkg`), Shapefile (`.shp`), MapInfo (`.tab`) and zipped Shapefile/MapInfo (`.zip`) are read with GDAL (QField 4.0+). The format is detected automatically from the file extension (or from the content, for pasted/typed text) — no extra step required
 - **CSV** — points from latitude/longitude columns (WGS 84; also `lat`/`lon`/`lng`, or `x`/`y`, plus an optional `elevation`/`ele`/`alt` column) or points and lines from a WKT column (`wkt`, `geometry`, `geom`…). Comma, semicolon, tab or `|` separated, quoted cells and decimal commas (`53,27`) are all handled
-- **GeoPackage, KMZ, Shapefile, MapInfo** — every layer in the file is read and converted to GeoJSON in WGS 84, which is what the **Content** tab then shows; Field Map, Show on map and Import work exactly as for a GeoJSON file. A Shapefile or MapInfo file is really several files (`.shp` + `.shx` + `.dbf` + `.prj`…), so to pick one with **Browse…** zip the parts together (at the top level of the zip) and pick the `.zip`; in the project folder dropdown the `.shp`/`.tab` can be picked directly. Polygons are skipped (with a count), as only point and line layers can be import targets
-- **Recursive project folder scan** — all supported files in the project home and every sub-folder are listed in a dropdown automatically when the dialog opens
-- **Browse…** — opens the system file picker, so files can come from anywhere on the device (on Android: Downloads, SD card, Google Drive and other providers). QField only lets plugins read files inside the project folder, so the picked file is copied into a hidden `.gpx_appender_tmp` folder in the project, read, and then deleted. Files with an unexpected extension (e.g. `track.xml`) are recognised from their content
-- **Paste from clipboard** — paste raw GPX/KML XML, GeoJSON or CSV text directly
+- **GeoPackage, KMZ, Shapefile, MapInfo** — every layer in the file is read and converted to GeoJSON in WGS 84, which is what the **Content** tab then shows; Field Map, Show on map and Import work exactly as for a GeoJSON file. A Shapefile or MapInfo file is really several files (`.shp` + `.shx` + `.dbf` + `.prj`…), so to pick one with **Browse… → Device folders…** zip the parts together (at the top level of the zip) and pick the `.zip`; from **Browse… → Project folder…** the `.shp`/`.tab` can be picked directly. Polygons are skipped (with a count), as only point and line layers can be import targets
+- **One Browse… button** with three sources:
+  - **Project folder…** — every supported file in the project folder and its sub-folders, found automatically
+  - **Device folders…** — the system file picker, so files can come from anywhere on the device (on Android: Downloads, SD card, Google Drive and other providers). QField only lets plugins read files inside the project folder, so the picked file is copied into a hidden `.gpx_appender_tmp` folder in the project, read, and then deleted. Files with an unexpected extension (e.g. `track.xml`) are recognised from their content
+  - **Clipboard** — raw GPX/KML XML, GeoJSON or CSV text
 - **Separate point and line destinations** — a file with both waypoints and tracks imports in one go: pick a layer under **Points →** and another under **Lines →**, or "(don't import)" to skip that kind. Only editable layers of the matching type are offered, and only the rows for what the file contains are shown:
   - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → the point destination; GPX track/route vertices are never turned into points
   - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → the line destination
@@ -43,7 +44,8 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
   - **KMZ**, **GeoPackage**, **Shapefile**, **MapInfo** — written by QGIS itself (QField 4.2+), with every attribute; GeoPackage, Shapefile and MapInfo keep the layer's coordinate system, KMZ is in WGS 84. These also export **polygon** layers
 - **Feature names** — GPX waypoints/tracks and KML placemarks take their name from a `name`/`label` field, or else from the feature's display name in QField (the layer's display expression)
 - **Feature checklist** — choose which features to export; tick All or None at once
-- **Export from QField's feature menus** — **Export Feature…** in an open feature's ⋮ menu, and **Export Selected Feature(s)…** in the feature list's ⋮ menu to put several selected features into one file. Both open a short export view: just the feature(s), the file type and the file name (point and line layers; polygon layers too on QField 4.2+)
+- **Two-step export** — first the layer and the features to export; then **Export…** shows the file type, file name and where the file goes, so they are never buried below a long feature list
+- **Export from QField's feature menus** — **Export Feature…** in an open feature's ⋮ menu, and **Export Selected Feature(s)…** in the feature list's ⋮ menu to put several selected features into one file. Both go straight to the file type, file name and where the file goes (point and line layers; polygon layers too on QField 4.2+). Either entry can be switched off in the plugin's settings
 - **Label field** — pick which layer field is used as the checklist label
 - **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/` (GPX), `<project>/KML/` (KML, KMZ), `<project>/Exports/` (CSV, GeoPackage, Shapefile, MapInfo) or the project folder itself (GeoJSON); the folder is created if needed
 - **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same. A Shapefile or MapInfo export is several files: **Share…** sends them together as one `.zip`, and **Save to folder…** copies them all
@@ -76,11 +78,11 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 
 | Tab | Purpose |
 |---|---|
-| **File** | Pick a file from the project folder dropdown, browse for one, or paste from clipboard |
-| **Content** | View / edit the raw file content (GPX/KML XML, GeoJSON or CSV text; GeoPackage, KMZ, Shapefile and MapInfo files are shown converted to GeoJSON); scroll to check what was loaded |
+| **File** | **Browse…** to load a file from the project folder or the device, or text from the clipboard |
+| **Content** | (Once a file or clipboard text is loaded, like **Field Map**.) View / edit the raw file content (GPX/KML XML, GeoJSON or CSV text; GeoPackage, KMZ, Shapefile and MapInfo files are shown converted to GeoJSON); scroll to check what was loaded |
 | **Field Map** | Assign a source field to each field of the point and line destination layers (one section per destination); auto-populated from field names |
 
-1. On the **File** tab, choose a file from the dropdown (refreshed automatically on open) or browse/paste — the format is detected automatically
+1. On the **File** tab, tap **Browse…** and choose **Project folder…** (then the file), **Device folders…** or **Clipboard** — the format is detected automatically
 2. Under **Destination layers**, pick a layer for **Points →** and/or **Lines →** — only the kinds the file contains are shown; choose "(don't import)" to skip one
 3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
 4. Tap **Import now** (always visible below the tabs; the green **Import** at the top only switches between Import and Export mode) — the status shows how many points and lines went into each layer
@@ -103,9 +105,10 @@ Tap **Export** at the top of the dialog.
 1. Pick the **Layer to export**
 2. Choose the **Label field** for the feature checklist (or leave on `(auto)`)
 3. Tick the features to include; use **All** / **None** to select quickly
-4. Choose the **File type** — GPX, KML, KMZ, GeoJSON, CSV, GeoPackage, Shapefile or MapInfo (polygon layers: KMZ, GeoPackage, Shapefile, MapInfo)
-5. Enter a **File name**
-6. Tap one of the buttons at the bottom of the dialog. Each one first saves the file in the project folder — `GPX/`, `KML/`, `Exports/` or the project folder itself, depending on the type (see Features above) — then:
+4. Tap **Export…** at the bottom of the dialog. The export options open (**Back** returns to the feature list):
+5. Choose the **File type** — GPX, KML, KMZ, GeoJSON, CSV, GeoPackage, Shapefile or MapInfo (polygon layers: KMZ, GeoPackage, Shapefile, MapInfo)
+6. Check the **File name** — it is the layer's name unless you type another
+7. Tap one of the buttons. Each one first saves the file in the project folder — `GPX/`, `KML/`, `Exports/` or the project folder itself, depending on the type (see Features above) — then:
    - **Save to project** — stops there
    - **Share…** (Android) — opens the Android share sheet so you can send the file with WhatsApp, email, Drive, etc. (Shapefile and MapInfo go as one `.zip`)
    - **Save to folder…** (Android) — opens the Android folder picker and puts a copy in the folder you choose. Android does not allow apps to use the top level of Download (or of internal storage), so choose or create a folder inside it, e.g. `Download/GPX`. Android then asks you to **Allow** access to that folder.
@@ -113,11 +116,15 @@ Tap **Export** at the top of the dialog.
 
    If you open the share sheet or folder picker by mistake, press Back. The file stays in the project folder.
 
-To export a single feature, open it in QField (tap it on the map), tap the ⋮ button in the feature form and choose **Export Feature…**. A short export view opens showing the feature and its layer, with the file name set from the feature's name; pick the file type and tap **Save to project**, **Share…** or **Save to folder…**.
+To export a single feature, open it in QField (tap it on the map), tap the ⋮ button in the feature form and choose **Export Feature…**. The export options open showing the feature and its layer, with the file name set from the feature's name; pick the file type and tap **Save to project**, **Share…** or **Save to folder…**.
 
-To export several features to one file, select them in QField's feature list (⋮ → **Toggle Feature Selection**, then tick the features), tap ⋮ again and choose **Export Selected Feature(s)…**. The short export view lists the selected features and names the file after the layer (e.g. `Waypoints_3_features`). A file holds one layer, so if the selection spans several layers only the first layer's features are exported (the view says how many were left out). QField's selection is left as it was.
+To export several features to one file, select them in QField's feature list (⋮ → **Toggle Feature Selection**, then tick the features), tap ⋮ again and choose **Export Selected Feature(s)…**. The export options list the selected features and name the file after the layer (e.g. `Waypoints_3_features`). A file holds one layer, so if the selection spans several layers only the first layer's features are exported (the options say how many were left out). QField's selection is left as it was.
 
 QField has no official way for plugins to add to these menus, so if a QField update changes them the entries may not appear; everything else keeps working.
+
+### Settings
+
+In QField's plugin list (main menu → **Plugin Manager**), tap the settings button next to GPX Appender to switch **Export Feature…** and **Export Selected Feature(s)…** on or off in QField's ⋮ menus. Both are on by default; the change applies straight away and is remembered.
 
 ---
 
