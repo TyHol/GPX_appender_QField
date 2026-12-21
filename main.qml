@@ -124,7 +124,8 @@ Item {
 
     // React to a file picked via platformUtilities.getFile() (Browse…).
     // QField copies the picked file into _pickerTempDir() and reports its path
-    // relative to that folder; we read it from there, then delete the copy.
+    // relative to that folder; we read it from there, then delete the copy
+    // (after keeping one for the Recent list — see _keepPickedCopy()).
     Connections {
         target: _gpxResourceSource
         function onResourceReceived(path) {
@@ -179,17 +180,194 @@ Item {
             progressBar.indeterminate = false
             progressBar.visible = false
             if (gpxTextArea.text.trim().length > 0) {
-                _loadedName = qsTr("Pasted text")
-                _convertedFrom = ""
-                fileLabel.text = qsTr("Pasted from the clipboard")
-                gpxTextArea.cursorPosition = 0
-                _importedFormat = detectFormatFromContent(gpxTextArea.text)
-                onFileLoaded(gpxTextArea.text)
-                importTabBar.currentIndex = 1  // jump to Content tab
+                _loadPastedText(qsTr("Pasted from the clipboard"))
+                _keepClipboardText(gpxTextArea.text)
             } else {
                 mainWindow.displayToast(qsTr("The clipboard is empty"))
             }
         })
+    }
+
+    // Load the text now in the Content tab as pasted content.
+    function _loadPastedText(label) {
+        _loadedName = qsTr("Pasted text")
+        _convertedFrom = ""
+        fileLabel.text = label
+        gpxTextArea.cursorPosition = 0
+        _importedFormat = detectFormatFromContent(gpxTextArea.text)
+        onFileLoaded(gpxTextArea.text)
+        importTabBar.currentIndex = 1  // jump to Content tab
+    }
+
+    // ── Recent import sources (top of the Browse… menu) ──────────────────────
+    // The last few files and clipboard texts loaded in each project, newest
+    // first, kept in gpxSettings.recentImports as { projectHomePath: [entry] }.
+    // entry: { kind, name, path, size, time }
+    //   "project"   — a file in the project folder; path relative to it
+    //   "file"      — a file elsewhere (desktop's Other folder…); absolute path
+    //   "device"    — picked with Device folders…: QField's copy is temporary,
+    //                 so a copy is kept in _recentFolder (path relative)
+    //   "clipboard" — pasted text, also kept as a file in _recentFolder
+    readonly property int    _maxRecent: 5
+    readonly property real   _maxRecentCopyBytes: 20 * 1024 * 1024   // bigger files aren't kept
+    readonly property string _recentFolder: ".gpx_appender_recent"   // inside the project folder
+
+    ListModel { id: recentModel }   // { label, idx } — the Recent part of the Browse… menu
+
+    function _recentStore() {
+        try {
+            var o = JSON.parse(gpxSettings.recentImports || "{}")
+            return (o && typeof o === "object" && !Array.isArray(o)) ? o : {}
+        } catch (e) { return {} }
+    }
+    function _recentList() {
+        var list = _recentStore()[qgisProject.homePath || ""]
+        return Array.isArray(list) ? list : []
+    }
+    function _saveRecentList(list) {
+        var key = qgisProject.homePath || ""
+        if (!key) return
+        var store = _recentStore()
+        if (list.length > 0) store[key] = list
+        else delete store[key]
+        gpxSettings.recentImports = JSON.stringify(store)
+        _refreshRecentModel()
+    }
+    function _recentPath(e) {
+        return e.kind === "file" ? e.path : qgisProject.homePath + "/" + e.path
+    }
+    function _refreshRecentModel() {
+        recentModel.clear()
+        var list = _recentList()
+        var where = { project: qsTr("project folder"), file: qsTr("other folder"), device: qsTr("device") }
+        for (var i = 0; i < list.length; i++) {
+            var e = list[i]
+            var hint = e.kind === "clipboard" ? Qt.formatDateTime(new Date(e.time), "d MMM, HH:mm")
+                                              : (where[e.kind] || "")
+            recentModel.append({ label: e.name + (hint ? "  ·  " + hint : ""), idx: i })
+        }
+    }
+
+    // Put a source that loaded at the top of this project's list.
+    function _addRecent(entry) {
+        if (!qgisProject.homePath) return
+        var e0 = { kind: entry.kind, name: entry.name, path: entry.path,
+                   size: entry.size || 0, time: entry.time || Date.now() }
+        var list = _recentList()
+        var out = [e0]
+        for (var i = 0; i < list.length; i++) {
+            var e = list[i]
+            if (e.kind === e0.kind && e.path === e0.path) continue   // reopened
+            if (e0.kind === "device" && e.kind === "device" && e.name === e0.name && e.size === e0.size) {
+                _dropRecentCopy(e)                                   // the same file picked again
+                continue
+            }
+            if (out.length < _maxRecent) out.push(e)
+            else _dropRecentCopy(e)
+        }
+        _saveRecentList(out)
+    }
+
+    // Delete the copy kept for a device / clipboard entry (it has its own folder).
+    function _dropRecentCopy(e) {
+        if (e.kind !== "device" && e.kind !== "clipboard") return
+        var root = qgisProject.homePath + "/" + _recentFolder + "/"
+        var file = _recentPath(e)
+        var dir  = file.substring(0, file.lastIndexOf("/"))
+        if (!qgisProject.homePath || dir.indexOf(root) !== 0 || dir.length <= root.length) return
+        try { FileUtils.deleteDirectory(dir) } catch (e1) {
+            try { platformUtilities.rmFile(file) } catch (e2) {}
+        }
+    }
+
+    // The device picker's temporary copy loaded: keep a copy under its
+    // original name for the Recent list, then delete the temporary one.
+    function _keepPickedCopy(tempPath, name) {
+        name = name || FileUtils.fileName(tempPath)
+        var size = -1
+        try { size = FileUtils.fileSize(tempPath) } catch (e) {}
+        if (size > 0 && size <= _maxRecentCopyBytes) {
+            var rel = _recentFolder + "/" + Date.now() + "/" + name
+            var kept = false
+            try { kept = FileUtils.copyFile(tempPath, qgisProject.homePath + "/" + rel, true) } catch (e2) {}
+            if (kept) _addRecent({ kind: "device", name: name, path: rel, size: size })
+        }
+        try { platformUtilities.rmFile(tempPath) } catch (e3) {}
+    }
+
+    // Pasted text that loaded: keep it as a file so it can be loaded again.
+    function _keepClipboardText(text) {
+        if (!text || text.length > _maxRecentCopyBytes) return
+        var list = _recentList()
+        for (var i = 0; i < list.length; i++) {
+            var e = list[i]
+            if (e.kind === "clipboard" && e.size === text.length && _readTextFile(_recentPath(e)) === text) {
+                _addRecent(e)   // the same text again: just move it to the top
+                return
+            }
+        }
+        var labels = { gpx: "GPX", kml: "KML", geojson: "GeoJSON", csv: "CSV" }
+        var fmt = labels[_importedFormat] ? _importedFormat : ""
+        var rel = _recentFolder + "/" + Date.now() + "/clipboard." + (fmt || "txt")
+        var ok = false
+        try { ok = FileUtils.writeFileContent(qgisProject.homePath + "/" + rel, text) } catch (e2) {}
+        if (ok) _addRecent({ kind: "clipboard", path: rel, size: text.length,
+                             name: qsTr("Clipboard: %1").arg(fmt ? labels[fmt] : qsTr("text")) })
+    }
+
+    function _readTextFile(path) {
+        try {
+            var raw = FileUtils.readFileContent(path)
+            return raw ? String(raw) : ""
+        } catch (e) { return "" }
+    }
+
+    // A file that loaded without the device picker.
+    function _recordLoadedFile(path) {
+        var home = String(qgisProject.homePath || "").replace(/\\/g, "/")
+        var p = String(path).replace(/\\/g, "/")
+        if (home && p.indexOf(home + "/") === 0) {
+            var rel = p.substring(home.length + 1)
+            _addRecent({ kind: "project", name: rel, path: rel })
+        } else {
+            _addRecent({ kind: "file", name: FileUtils.fileName(p), path: p })
+        }
+    }
+
+    // Browse… → a recent entry.
+    function loadRecent(i) {
+        var list = _recentList()
+        var e = list[i]
+        if (!e) return
+        var path = _recentPath(e)
+        if (!FileUtils.fileExists(path)) {
+            mainWindow.displayToast(qsTr("%1 is no longer there").arg(e.name))
+            list.splice(i, 1)
+            _saveRecentList(list)
+            return
+        }
+        if (e.kind === "clipboard") {
+            var text = _readTextFile(path)
+            if (text.trim() === "") {
+                mainWindow.displayToast(qsTr("Could not read the saved clipboard text"))
+                return
+            }
+            gpxTextArea.text = text
+            _loadPastedText(qsTr("Clipboard text from %1").arg(Qt.formatDateTime(new Date(e.time), "d MMM, HH:mm")))
+            _addRecent(e)
+        } else {
+            readAndLoadGpxFile(path, false, e)
+        }
+    }
+
+    // Browse… → Clear recent list: forget this project's entries and delete
+    // the copies kept for them.
+    function clearRecent() {
+        if (!qgisProject.homePath) return
+        var list = _recentList()
+        for (var i = 0; i < list.length; i++) _dropRecentCopy(list[i])
+        try { FileUtils.deleteDirectory(qgisProject.homePath + "/" + _recentFolder) } catch (e) {}
+        _saveRecentList([])
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -384,6 +562,7 @@ Item {
         category: "GPXAppender"
         property bool featureMenuEntry:     true   // Export Feature… in the feature form's ⋮ menu
         property bool featureListMenuEntry: true   // Export Selected Feature(s)… in the feature list's ⋮ menu
+        property string recentImports:      "{}"   // recent import sources per project — see _addRecent()
     }
 
     // Called by QField's plugin manager; having it shows the settings button.
@@ -580,10 +759,8 @@ Item {
             if (!f) continue
             var fid = Number(f.id)
             if (isNaN(fid) || fids.indexOf(fid) >= 0) continue
-            var name = ""
-            try { name = FeatureUtils.displayName(layer, f) } catch (e) {}
             fids.push(fid)
-            names.push(String(name || "").trim())
+            names.push(featureDisplayName(layer, f))
         }
         if (fids.length === 0) { mainWindow.displayToast(qsTr("No feature selected")); return }
 
@@ -912,6 +1089,7 @@ Item {
                             // device, or the clipboard — see importSourceMenu.
                             onClicked: {
                                 refreshGpxFolder()
+                                plugin._refreshRecentModel()
                                 importSourceMenu.popup(browseButton, 0, browseButton.height)
                             }
                         }
@@ -932,10 +1110,37 @@ Item {
                               + (_canReadOgr ? " " + qsTr("A Shapefile or MapInfo file is several files: zip them and pick the .zip.") : "")
                     }
 
-                    // Browse… → where to load from
+                    // Browse… → where to load from: the recent sources
+                    // (recentModel), then project folder / device / clipboard
                     Menu {
                         id: importSourceMenu
-                        width: Math.min(mainWindow.width - 40, 320)
+                        width: Math.min(mainWindow.width - 40, recentModel.count > 0 ? 440 : 320)
+                        MenuItem {
+                            text: qsTr("Recent")
+                            font: Theme.tipFont
+                            enabled: false
+                            visible: recentModel.count > 0
+                            height: visible ? implicitHeight : 0
+                        }
+                        Instantiator {
+                            model: recentModel
+                            delegate: MenuItem {
+                                text: model.label
+                                font: Theme.defaultFont
+                                // Later: loading rebuilds recentModel, which
+                                // destroys this item.
+                                onTriggered: {
+                                    var i = model.idx
+                                    Qt.callLater(function() { plugin.loadRecent(i) })
+                                }
+                            }
+                            onObjectAdded: (index, object) => importSourceMenu.insertItem(index + 1, object)
+                            onObjectRemoved: (index, object) => importSourceMenu.removeItem(object)
+                        }
+                        MenuSeparator {
+                            visible: recentModel.count > 0
+                            height: visible ? implicitHeight : 0
+                        }
                         MenuItem {
                             text: qsTr("Project folder…")
                             font: Theme.defaultFont
@@ -950,6 +1155,17 @@ Item {
                             text: qsTr("Clipboard")
                             font: Theme.defaultFont
                             onTriggered: plugin.pasteFromClipboard()
+                        }
+                        MenuSeparator {
+                            visible: recentModel.count > 0
+                            height: visible ? implicitHeight : 0
+                        }
+                        MenuItem {
+                            text: qsTr("Clear recent list")
+                            font: Theme.tipFont
+                            visible: recentModel.count > 0
+                            height: visible ? implicitHeight : 0
+                            onTriggered: plugin.clearRecent()
                         }
                     }
                     // Project folder… → the supported files found in the
@@ -1508,7 +1724,9 @@ Item {
     // QField only lets plugins read files inside the project folder; a file
     // outside it (only reachable via the fallback Qt dialog) is temporarily
     // moved into the project folder to read it, then moved back.
-    function readAndLoadGpxFile(path, isPickedCopy) {
+    // recent: the Recent-list entry being reopened (Browse… → a recent file);
+    // a file that loads is put at the top of that list.
+    function readAndLoadGpxFile(path, isPickedCopy, recent) {
         // Capture filename (no extension) and parent folder for field mapping
         var cleanPath = path.replace(/\\/g, "/")
         var parts = cleanPath.split("/").filter(function(s) { return s !== "" })
@@ -1520,7 +1738,9 @@ Item {
         _importedFileName   = parts.length > 0
             ? parts[parts.length - 1].replace(/\.zip$/i, "")
                                      .replace(/\.(gpx|kml|kmz|geojson|json|csv|gpkg|shp|tab)$/i, "") : ""
-        _importedFolderName = (!isPickedCopy && parts.length > 1) ? parts[parts.length - 2] : ""
+        // (A kept copy of a picked file sits in a folder of ours, not the original one.)
+        var folderKnown = !isPickedCopy && !(recent && recent.kind === "device")
+        _importedFolderName = (folderKnown && parts.length > 1) ? parts[parts.length - 2] : ""
 
         fileLabel.text = FileUtils.fileName(path)
         _loadedName = fileLabel.text
@@ -1528,7 +1748,10 @@ Item {
         // GeoPackage, KMZ, Shapefile, MapInfo, zip: binary, read with GDAL.
         if (ogrSourceLabel(path) !== "") {
             if (_canReadOgr) {
-                loadOgrFile(path, isPickedCopy)
+                if (loadOgrFile(path, isPickedCopy) && !isPickedCopy) {
+                    if (recent) _addRecent(recent)
+                    else _recordLoadedFile(path)
+                }
             } else {
                 statusLabel.text = qsTr("Reading %1 files needs QField 4.0 or later.").arg(ogrSourceLabel(path))
                 if (isPickedCopy) { try { platformUtilities.rmFile(path) } catch (e0) {} }
@@ -1542,6 +1765,7 @@ Item {
 
         var readPath = path
         var tempPath = ""
+        var loaded = false
         if (!FileUtils.isWithinProjectDirectory(path)) {
             var projDir = qgisProject.homePath
             tempPath = projDir + "/_gpx_tmp_" + FileUtils.fileName(path)
@@ -1573,6 +1797,7 @@ Item {
                 gpxTextArea.text = text
                 Qt.callLater(function() { gpxTextArea.cursorPosition = 0 })
                 onFileLoaded(text)
+                loaded = true
             } else {
                 statusLabel.text = qsTr("File not found or content looks wrong. Try Browse or paste below.")
             }
@@ -1581,9 +1806,14 @@ Item {
         }
         if (tempPath !== "")
             platformUtilities.renameFile(tempPath, path, true)
-        // The picker's temporary copy is no longer needed — its content is loaded.
+        // The picker's temporary copy is no longer needed — its content is
+        // loaded (a copy is kept for the Recent list).
         if (isPickedCopy) {
-            try { platformUtilities.rmFile(path) } catch(e) {}
+            if (loaded) _keepPickedCopy(path)
+            else { try { platformUtilities.rmFile(path) } catch(e) {} }
+        } else if (loaded) {
+            if (recent) _addRecent(recent)
+            else _recordLoadedFile(path)
         }
         progressBar.indeterminate = false
         progressBar.value = 1
@@ -1620,7 +1850,13 @@ Item {
         }
         var res = null
         try { res = readOgrDataset(readPath) } catch (e) { res = { error: String(e) } }
-        if (isPickedCopy) { try { platformUtilities.rmFile(readPath) } catch (e2) {} }
+        var loaded = !!res && !res.error && !!res.features && res.features.length > 0
+        // The picker's temporary copy: if it loaded, a copy is kept for the
+        // Recent list (under the original name); then it's deleted.
+        if (isPickedCopy) {
+            if (loaded) _keepPickedCopy(readPath, FileUtils.fileName(path))
+            else { try { platformUtilities.rmFile(readPath) } catch (e2) {} }
+        }
         progressBar.indeterminate = false
         progressBar.visible = false
 
@@ -1634,13 +1870,13 @@ Item {
         }
         if (!res || res.error) {
             statusLabel.text = qsTr("Could not read %1: %2").arg(fileLabel.text).arg(res ? res.error : "")
-            return
+            return false
         }
         if (res.features.length === 0) {
             statusLabel.text = res.polygons > 0
                 ? qsTr("%1 only has polygons — only points and lines can be imported.").arg(fileLabel.text)
                 : qsTr("No points or lines found in %1.").arg(fileLabel.text)
-            return
+            return false
         }
         // One feature per line keeps the Content tab quick to lay out.
         var text = '{"type":"FeatureCollection","features":[\n'
@@ -1655,6 +1891,7 @@ Item {
         if (res.layers > 1)   notes.push(qsTr("Read from %1 layers.").arg(res.layers))
         if (res.polygons > 0) notes.push(qsTr("%1 polygon(s) skipped — only points and lines can be imported.").arg(res.polygons))
         if (notes.length > 0) statusLabel.text += "\n" + notes.join("\n")
+        return true
     }
 
     // Every layer of a GDAL dataset → { features: [GeoJSON features in WGS 84],
@@ -2469,21 +2706,15 @@ Item {
 
         var chosenField = exportLabelSelector.currentText
         var useAuto = (!chosenField || chosenField === "(auto)")
-        var nameCandidates = ["name","label","desc","description","title","id","fid"]
 
         for (var i = 0; i < features.length; i++) {
             var f   = features[i]
-            var label = qsTr("Feature %1").arg(i + 1)
+            var label = qsTr("Feature %1").arg(f.id)
 
             if (useAuto) {
-                for (var nc = 0; nc < nameCandidates.length; nc++) {
-                    try {
-                        var val = f.attribute(nameCandidates[nc])
-                        if (val !== null && val !== undefined && String(val).trim() !== "") {
-                            label = String(val).trim(); break
-                        }
-                    } catch(e) {}
-                }
+                // The name QField shows for the feature (see featureDisplayName)
+                var dn = featureDisplayName(layer, f)
+                if (dn !== "") label = dn
             } else {
                 try {
                     var cv = f.attribute(chosenField)
@@ -2731,11 +2962,26 @@ Item {
     }
 
     // The feature's name as QField shows it (the layer's display expression),
-    // or "" — used to name GPX/KML features of layers without a name field.
+    // or "" — used to name GPX/KML features of layers without a name field,
+    // and for the export lists. A display expression that gives a UUID-style
+    // id (e.g. "{d89d4955-…}") says nothing to the user, so then a name-like
+    // field is used instead.
     function featureDisplayName(layer, feature) {
+        var isId = function(s) {
+            return /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?$/i.test(s)
+        }
         var n = ""
         try { n = FeatureUtils.displayName(layer, feature) } catch (e) {}
-        return String(n === null || n === undefined ? "" : n).trim()
+        n = String(n === null || n === undefined ? "" : n).trim()
+        if (n !== "" && !isId(n)) return n
+        var candidates = ["name", "label", "title", "desc", "description"]
+        for (var i = 0; i < candidates.length; i++) {
+            var v = null
+            try { v = feature.attribute(candidates[i]) } catch (e2) {}
+            var s = String(v === null || v === undefined ? "" : v).trim()
+            if (s !== "" && !isId(s)) return s
+        }
+        return ""
     }
 
     function findFieldValue(feature, fields, candidates) {
