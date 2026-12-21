@@ -59,6 +59,12 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 
 The QR code links to `GPX_appender_QField.zip` in the [latest release](https://github.com/TyHol/GPX_appender_QField/releases/latest), so it always installs the newest version.
 
+### Test version (`dev` branch)
+
+<img width="150" height="150" alt="QR code linking to GPX_appender_QField.zip on the dev branch" src="install_qr_dev.png" />
+
+This QR code installs the newest test build from the [`dev` branch](https://github.com/TyHol/GPX_appender_QField/tree/dev), ahead of the next release. Scan the release QR code above to go back to the released version. A new test build can take up to 5 minutes to appear after it is pushed.
+
 
 ## Usage
 
