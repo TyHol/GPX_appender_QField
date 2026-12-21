@@ -13,7 +13,7 @@ Item {
     id: plugin
 
     property var mainWindow: iface.mainWindow()
-    property string _exportAction:        "save" // "save" | "send" | "folder" — what follows writing the file
+    property string _exportAction:        "save" // "save" | "send" | "folder" | "quickshare" — what follows writing the file
     property bool   _isExportMode:        false  // toggles Import/Export view in the combined dialog
     property bool   _exportLabelUpdating: false  // guard against model-rebuild triggering reload
 
@@ -172,6 +172,13 @@ Item {
             gpxFileDialog.open()
     }
 
+    // Browse… → Received via Quick Share… (Android): Quick Share saves
+    // received files in Download; the picker usually lists them under Recent.
+    function browseQuickShare() {
+        statusLabel.text = qsTr("Quick Share saves received files in Download — pick the file there (it's usually at the top of Recent).")
+        browseOtherFile()
+    }
+
     // Browse… → Clipboard: paste into the Content tab and load it from there.
     function pasteFromClipboard() {
         progressBar.indeterminate = true
@@ -191,8 +198,8 @@ Item {
     }
 
     // Load the text now in the Content tab as pasted content.
-    function _loadPastedText(label) {
-        _loadedName = qsTr("Pasted text")
+    function _loadPastedText(label, loadedName) {
+        _loadedName = loadedName || qsTr("Pasted text")
         _convertedFrom = ""
         fileLabel.text = label
         gpxTextArea.cursorPosition = 0
@@ -297,8 +304,9 @@ Item {
         try { platformUtilities.rmFile(tempPath) } catch (e3) {}
     }
 
-    // Pasted text that loaded: keep it as a file so it can be loaded again.
-    function _keepClipboardText(text) {
+    // Pasted (or scanned) text that loaded: keep it as a file so it can be
+    // loaded again. name: the Recent list's label (default "Clipboard: GPX" etc.).
+    function _keepClipboardText(text, name) {
         if (!text || text.length > _maxRecentCopyBytes) return
         var list = _recentList()
         for (var i = 0; i < list.length; i++) {
@@ -314,7 +322,7 @@ Item {
         var ok = false
         try { ok = FileUtils.writeFileContent(qgisProject.homePath + "/" + rel, text) } catch (e2) {}
         if (ok) _addRecent({ kind: "clipboard", path: rel, size: text.length,
-                             name: qsTr("Clipboard: %1").arg(fmt ? labels[fmt] : qsTr("text")) })
+                             name: name || qsTr("Clipboard: %1").arg(fmt ? labels[fmt] : qsTr("text")) })
     }
 
     function _readTextFile(path) {
@@ -355,7 +363,7 @@ Item {
                 return
             }
             gpxTextArea.text = text
-            _loadPastedText(qsTr("Clipboard text from %1").arg(Qt.formatDateTime(new Date(e.time), "d MMM, HH:mm")))
+            _loadPastedText(e.name + "  ·  " + Qt.formatDateTime(new Date(e.time), "d MMM, HH:mm"))
             _addRecent(e)
         } else {
             readAndLoadGpxFile(path, false, e)
@@ -1341,7 +1349,7 @@ Item {
                         Layout.fillWidth: true
                         font: Theme.tipFont; color: Theme.secondaryTextColor
                         wrapMode: Text.Wrap; opacity: 0.7
-                        text: qsTr("Browse… opens a file from the project folder or from anywhere on the device (Downloads, SD card, cloud storage), or takes GPX, KML, GeoJSON or CSV text from the clipboard.")
+                        text: qsTr("Browse… opens a file from the project folder or from anywhere on the device (Downloads, SD card, cloud storage), takes GPX, KML, GeoJSON or CSV text from the clipboard, or scans QR codes shown by GPX Appender on another phone.")
                               + (_canReadOgr ? " " + qsTr("A Shapefile or MapInfo file is several files: zip them and pick the .zip.") : "")
                     }
 
@@ -1387,9 +1395,24 @@ Item {
                             onTriggered: plugin.browseOtherFile()
                         }
                         MenuItem {
+                            text: qsTr("Received via Quick Share…")
+                            font: Theme.defaultFont
+                            visible: Qt.platform.os === "android"
+                            height: visible ? implicitHeight : 0
+                            onTriggered: plugin.browseQuickShare()
+                        }
+                        MenuItem {
                             text: qsTr("Clipboard")
                             font: Theme.defaultFont
                             onTriggered: plugin.pasteFromClipboard()
+                        }
+                        MenuItem {
+                            text: qsTr("Scan QR code…")
+                            font: Theme.defaultFont
+                            visible: plugin._canScanQr
+                            height: visible ? implicitHeight : 0
+                            // Later: the menu closes first, then QField's code reader opens.
+                            onTriggered: Qt.callLater(plugin.scanQrCodes)
                         }
                         MenuSeparator {
                             visible: recentModel.count > 0
@@ -1768,9 +1791,11 @@ Item {
                         Layout.fillWidth: true
                         font: Theme.tipFont; color: Theme.secondaryTextColor
                         wrapMode: Text.Wrap; opacity: 0.7
-                        text: _isMobile
+                        text: (_isMobile
                               ? qsTr("Save to project keeps the file in the project folder. Share… also sends it to an app (WhatsApp, email, Drive…); Save to folder… also puts a copy in a folder you pick (Android won't allow Download itself — create or pick a folder inside it).")
-                              : qsTr("Save to project keeps the file in the project folder. Copy to folder… also puts a copy in a folder you pick.")
+                              : qsTr("Save to project keeps the file in the project folder. Copy to folder… also puts a copy in a folder you pick."))
+                              + (Qt.platform.os === "android" ? " " + qsTr("Quick Share… sends the file to a nearby Android phone, without any signal.") : "")
+                              + " " + qsTr("QR code… shows a few features as codes for another phone to scan (no file, no signal).")
                     }
                 }
             }
@@ -1805,6 +1830,27 @@ Item {
                     font: Theme.defaultFont
                     enabled: _canExport
                     onClicked: startExport("folder")
+                }
+            }
+            // No-signal transfers: Quick Share (a file, Android to Android)
+            // and QR codes (a few features, any phone) — see showQrCodes().
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    Layout.fillWidth: true
+                    visible: _canSendFile && Qt.platform.os === "android"
+                    text: qsTr("Quick Share…")
+                    font: Theme.defaultFont
+                    enabled: _canExport
+                    onClicked: startExport("quickshare")
+                }
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("QR code…")
+                    font: Theme.defaultFont
+                    enabled: _quickExport ? !!_quickLayer : exportLayerSelector.currentIndex >= 0
+                    onClicked: plugin.showQrCodes()
                 }
             }
             ProgressBar {
@@ -1953,6 +1999,107 @@ Item {
             wrapMode: Text.Wrap
         }
         onAccepted: plugin.startImport(true)
+    }
+
+    // Export options → QR code…: the codes, cycling every 2 s when there
+    // are several (the reader takes them in any order). See showQrCodes().
+    Dialog {
+        id: qrDialog
+        parent: mainWindow.contentItem
+        title: qsTr("QR codes")
+        standardButtons: Dialog.Close
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 10, 560)
+        property var    parts:   []
+        property int    index:   0
+        property bool   playing: true
+        property string summary: ""
+        onAboutToShow: { index = 0; playing = true }
+
+        ColumnLayout {
+            anchors.left:  parent.left
+            anchors.right: parent.right
+            spacing: 6
+            Label {
+                Layout.fillWidth: true
+                text: qrDialog.summary
+                font: Theme.defaultFont; color: Theme.mainTextColor
+                wrapMode: Text.Wrap
+            }
+            Rectangle {
+                // White surround: the quiet zone scanners need, also in dark mode
+                readonly property real side: Math.min(qrDialog.availableWidth, mainWindow.height * 0.5)
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: side
+                Layout.preferredHeight: side
+                color: "white"
+                Image {
+                    id: qrImage
+                    anchors.fill: parent
+                    anchors.margins: parent.width * 0.06
+                    fillMode: Image.PreserveAspectFit
+                    smooth: false
+                    cache: false
+                    sourceSize.width:  Math.round(width * Screen.devicePixelRatio)
+                    sourceSize.height: Math.round(height * Screen.devicePixelRatio)
+                    source: qrDialog.visible && qrDialog.parts.length > 0
+                            ? "image://barcode/?text=" + encodeURIComponent(qrDialog.parts[Math.min(qrDialog.index, qrDialog.parts.length - 1)])
+                            : ""
+                }
+                Label {
+                    anchors.centerIn: parent
+                    width: parent.width - 20
+                    visible: qrImage.status === Image.Error
+                    text: qsTr("This QField version can't draw QR codes.")
+                    color: "black"
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                visible: qrDialog.parts.length > 1
+                text: qsTr("Code %1 of %2").arg(qrDialog.index + 1).arg(qrDialog.parts.length)
+                font: Theme.defaultFont; color: Theme.mainTextColor
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: qrDialog.parts.length > 1
+                spacing: 6
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("Previous")
+                    font: Theme.tipFont
+                    onClicked: { qrDialog.playing = false; qrDialog.index = (qrDialog.index + qrDialog.parts.length - 1) % qrDialog.parts.length }
+                }
+                Button {
+                    Layout.fillWidth: true
+                    text: qrDialog.playing ? qsTr("Pause") : qsTr("Play")
+                    font: Theme.tipFont
+                    onClicked: qrDialog.playing = !qrDialog.playing
+                }
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("Next")
+                    font: Theme.tipFont
+                    onClicked: { qrDialog.playing = false; qrDialog.index = (qrDialog.index + 1) % qrDialog.parts.length }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("On the other phone: GPX Appender → Browse… → Scan QR code…. Turn this screen's brightness up.")
+                      + (qrDialog.parts.length > 1 ? " " + qsTr("The codes change every 2 seconds; keep the camera on the screen until all are read, in any order.") : "")
+                font: Theme.tipFont; color: Theme.secondaryTextColor
+                wrapMode: Text.Wrap
+            }
+        }
+        Timer {
+            interval: 2000
+            repeat: true
+            running: qrDialog.visible && qrDialog.playing && qrDialog.parts.length > 1
+            onTriggered: qrDialog.index = (qrDialog.index + 1) % qrDialog.parts.length
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -3441,11 +3588,339 @@ Item {
                 exportStatusLabel.text += "\n" + qsTr("Choose a folder to save a copy in.")
                 return
             }
+            if (_exportAction === "quickshare") {
+                platformUtilities.sendDatasetTo(path)
+                exportStatusLabel.text += "\n" + qsTr("In the share sheet, choose Quick Share — it works without signal. On the other phone, accept the file (it goes to Download), then in GPX Appender: Browse… → Received via Quick Share….")
+                return
+            }
         } catch (e) {
             exportStatusLabel.text += "\n" + qsTr("Could not open the system dialog: ") + e
             return
         }
         mainWindow.displayToast(qsTr("%1 exported: %2 feature(s)").arg(fmt).arg(exported))
+    }
+
+    // ── QR codes: a few features to another phone, with no network ──────────
+    // The features become a compact text — coordinates packed with the
+    // "encoded polyline" scheme (~0.1 m for points, ~1 m for lines; no
+    // elevation), the non-empty fields as JSON — split over up to _qrMaxParts
+    // codes of _qrPartChars characters: "GPXA1:<transfer id>:<n>/<parts>:<text>".
+    // QField draws the codes (image://barcode — high error correction with its
+    // logo in the middle, so each code holds a few hundred characters) and
+    // its code reader scans them: Browse… → Scan QR code… (see scanQrCodes()).
+    readonly property int _qrPartChars: 480   // characters per code: dense enough, still easy to scan from a screen
+    readonly property int _qrMaxParts:  10    // codes per transfer
+    readonly property int _qrMaxFetch:  300   // features read when working out what fits
+
+    function _polyValue(v) {
+        v = v < 0 ? ~(v << 1) : (v << 1)
+        var s = ""
+        while (v >= 0x20) { s += String.fromCharCode((0x20 | (v & 0x1f)) + 63); v >>>= 5 }
+        return s + String.fromCharCode(v + 63)
+    }
+    // [[lat, lon], …] → text; factor 1e6 (points) or 1e5 (lines)
+    function _polyEncode(coords, factor) {
+        var out = "", pLat = 0, pLon = 0
+        for (var i = 0; i < coords.length; i++) {
+            var lat = Math.round(coords[i][0] * factor), lon = Math.round(coords[i][1] * factor)
+            out += _polyValue(lat - pLat) + _polyValue(lon - pLon)
+            pLat = lat; pLon = lon
+        }
+        return out
+    }
+    // text → [[lon, lat], …] (GeoJSON order)
+    function _polyDecode(str, factor) {
+        var coords = [], i = 0, lat = 0, lon = 0
+        var next = function() {
+            var result = 0, shift = 0, b
+            do {
+                if (i >= str.length) return null
+                b = str.charCodeAt(i++) - 63
+                result |= (b & 0x1f) << shift
+                shift += 5
+            } while (b >= 0x20)
+            return (result & 1) ? ~(result >> 1) : (result >> 1)
+        }
+        while (i < str.length) {
+            var dLat = next(), dLon = next()
+            if (dLat === null || dLon === null) break
+            lat += dLat; lon += dLon
+            coords.push([lon / factor, lat / factor])
+        }
+        return coords
+    }
+    // Non-ASCII as \uXXXX, so every scanner reads the text the same way.
+    function _qrAscii(s) {
+        return s.replace(/[\u007f-\uffff]/g, function(c) { return "\\u" + ("0000" + c.charCodeAt(0).toString(16)).slice(-4) })
+    }
+    function _qrValue(v) {
+        if (v === null || v === undefined) return null
+        if (v instanceof Date) {
+            if (isNaN(v.getTime())) return null
+            return Qt.formatDateTime(v, "HH:mm:ss") === "00:00:00" ? Qt.formatDateTime(v, "yyyy-MM-dd")   // a date
+                                                                   : Qt.formatDateTime(v, "yyyy-MM-ddTHH:mm:ss")
+        }
+        if (typeof v === "number" || typeof v === "boolean") return v
+        var s = String(v)
+        return s === "" ? null : s
+    }
+
+    // The features the export options are for (as doExport() picks them).
+    function _selectedExportFids() {
+        if (_quickAll)    return { all: true,  fids: [], total: _quickCount }
+        if (_quickExport) return { all: false, fids: _quickFids.slice(), total: _quickFids.length }
+        var fids = [], unticked = false
+        for (var i = 0; i < exportFeaturesModel.count; i++) {
+            var it = exportFeaturesModel.get(i)
+            if (it.checked) fids.push(it.fid)
+            else unticked = true
+        }
+        return unticked ? { all: false, fids: fids, total: fids.length }
+                        : { all: true,  fids: [],   total: exportFeaturesModel.count }
+    }
+    function _qrFeatures(layer) {
+        var sel = _selectedExportFids()
+        var want = null
+        if (!sel.all) { want = {}; for (var i = 0; i < sel.fids.length; i++) want[Number(sel.fids[i])] = true }
+        var it = (sel.all || typeof LayerUtils.createFeatureIteratorFromExpression !== "function")
+                 ? LayerUtils.createFeatureIterator(layer)
+                 : LayerUtils.createFeatureIteratorFromExpression(layer, "$id IN (" + sel.fids.slice(0, _qrMaxFetch).join(",") + ")")
+        var feats = []
+        while (it.hasNext() && feats.length < _qrMaxFetch) {
+            var f = it.next()
+            if (!want || want[Number(f.id)]) feats.push(f)
+        }
+        it.close()
+        return { features: feats, total: sel.total >= 0 ? sel.total : feats.length }
+    }
+    // { keys: [field names], entries: [["P"|"L", geometry text, [values]]] };
+    // fields empty in every feature are left out.
+    function _qrEntries(layer, feats) {
+        var isPoint = layer.geometryType() === Qgis.GeometryType.Point
+        var lCrs = layer.crs, wgs84 = CoordinateReferenceSystemUtils.wgs84Crs()
+        var names = (layer.fields.names || []).filter(function(n) {
+            var l = String(n).toLowerCase(); return l !== "fid" && l !== "ogc_fid"
+        })
+        var rows = []
+        for (var i = 0; i < feats.length; i++) {
+            var f = feats[i]
+            var g = null
+            try { g = parseWktGeometry(f.geometry.asWkt()) } catch (e) {}
+            if (!g || g.kind !== (isPoint ? "point" : "line")) continue
+            var pts = [], lines = []
+            for (var p = 0; p < g.parts.length; p++) {
+                var part = g.parts[p].map(function(v) {
+                    var w = GeometryUtils.reprojectPoint(GeometryUtils.point(v.x, v.y), lCrs, wgs84)
+                    return [w.y, w.x]
+                })
+                if (isPoint) pts = pts.concat(part)
+                else if (part.length >= 2) lines.push(_polyEncode(part, 1e5))
+            }
+            var geom = isPoint ? _polyEncode(pts, 1e6) : lines.join(" ")
+            if (!geom) continue
+            var vals = names.map(function(n) {
+                var v = null
+                try { v = f.attribute(n) } catch (e2) {}
+                return _qrValue(v)
+            })
+            rows.push({ type: isPoint ? "P" : "L", geom: geom, vals: vals })
+        }
+        var keep = []
+        for (var k = 0; k < names.length; k++) {
+            if (rows.some(function(r) { return r.vals[k] !== null })) keep.push(k)
+        }
+        return { keys: keep.map(function(k) { return names[k] }),
+                 entries: rows.map(function(r) { return [r.type, r.geom, keep.map(function(k) { return r.vals[k] })] }) }
+    }
+    function _qrPayload(layerName, keys, entries) {
+        return _qrAscii(JSON.stringify({ t: "GPXA", v: 1, n: layerName, k: keys, f: entries }))
+    }
+    function _qrSplit(text) {
+        var id = ("0000" + Math.floor(Math.random() * 1679616).toString(36)).slice(-4)
+        var size = _qrPartChars - 20
+        var n = Math.max(1, Math.ceil(text.length / size))
+        var parts = []
+        for (var i = 0; i < n; i++)
+            parts.push("GPXA1:" + id + ":" + (i + 1) + "/" + n + ":" + text.substr(i * size, size))
+        return parts
+    }
+
+    // Export options → QR code…: show the features as QR codes, or say how
+    // many would fit when there are too many.
+    function showQrCodes() {
+        var layer = _exportLayer()
+        if (!layer) { exportStatusLabel.text = qsTr("Choose a layer to export."); return }
+        var gt = layer.geometryType ? layer.geometryType() : -1
+        if (gt !== Qgis.GeometryType.Point && gt !== Qgis.GeometryType.Line) {
+            exportStatusLabel.text = qsTr("QR codes can carry point and line features only.")
+            return
+        }
+        var sel = _selectedExportFids()
+        if (!sel.all && sel.fids.length === 0) { exportStatusLabel.text = qsTr("Tick the features to send."); return }
+        var got = _qrFeatures(layer)
+        var built = _qrEntries(layer, got.features)
+        if (built.entries.length === 0) { exportStatusLabel.text = qsTr("No features to put in QR codes."); return }
+        var size = _qrPartChars - 20
+        var capacity = _qrMaxParts * size
+        var text = _qrPayload(layer.name, built.keys, built.entries)
+        var needed = Math.ceil(text.length / size)
+        if (needed > _qrMaxParts || got.total > got.features.length) {
+            // How many of them fit, in order
+            var used = _qrPayload(layer.name, built.keys, []).length, fits = 0
+            for (var i = 0; i < built.entries.length; i++) {
+                used += _qrAscii(JSON.stringify(built.entries[i])).length + 1
+                if (used > capacity) break
+                fits++
+            }
+            if (got.total > got.features.length) needed = Math.max(needed, Math.ceil(needed * got.total / got.features.length))
+            exportStatusLabel.text = fits === 0
+                ? qsTr("Too much for QR codes: even one of these features needs more than %1 codes (a long track?). Send the file with Quick Share… or Share… instead.").arg(_qrMaxParts)
+                : qsTr("Too many for QR codes: these %1 features would need about %2 codes, and up to %3 can be shown. About %4 of them fit — select %4 or fewer, or send the file with Quick Share… or Share….")
+                      .arg(got.total).arg(needed).arg(_qrMaxParts).arg(fits)
+            return
+        }
+        exportStatusLabel.text = ""
+        qrDialog.parts = _qrSplit(text)
+        qrDialog.summary = qsTr("%1 feature(s) from '%2' in %3 QR code(s).").arg(built.entries.length).arg(layer.name).arg(qrDialog.parts.length)
+        qrDialog.open()
+    }
+
+    // ── Scanning QR codes: Browse… → Scan QR code… ───────────────────────────
+    // Uses QField's own code reader (objectName "codeReader"). The parts of
+    // a transfer can be read in any order; the reader's text line shows how
+    // many have been read. Plain GPX/KML/GeoJSON/CSV text or a geo: location
+    // in a single code is loaded too.
+    property var    _codeReader: null
+    property bool   _qrScanning: false
+    property bool   _qrDone:     false
+    property string _qrId:       ""
+    property int    _qrTotal:    0
+    property var    _qrParts:    ({})
+    readonly property bool _canScanQr: !!iface.findItemByObjectName("codeReader")
+
+    Connections {
+        target: plugin._qrScanning ? plugin._codeReader : null
+        ignoreUnknownSignals: true
+        function onDecoded(string) { plugin._onQrDecoded(String(string)) }
+        function onAccepted(string) { plugin._onQrDecoded(String(string)) }
+        function onClosed() { plugin._qrReaderClosed() }
+    }
+
+    function scanQrCodes() {
+        var reader = iface.findItemByObjectName("codeReader")
+        if (!reader) { mainWindow.displayToast(qsTr("This QField version has no code reader")); return }
+        _codeReader = reader
+        _qrId = ""; _qrTotal = 0; _qrParts = {}; _qrDone = false
+        _qrScanning = true
+        reader.open()
+    }
+
+    function _qrSay(text) {
+        try { _codeReader.decodedString = qsTr("GPX Appender: ") + text } catch (e) {}
+    }
+
+    function _onQrDecoded(s) {
+        if (_qrDone || s.indexOf(qsTr("GPX Appender: ")) === 0) return   // done, or our own message (Accept)
+        var m = s.match(/^GPXA1:([0-9a-z]+):(\d+)\/(\d+):([\s\S]*)$/)
+        if (!m) {
+            var plain = _qrPlainData(s)
+            if (plain) _qrFinish(plain)
+            else _qrSay(qsTr("not a code it can load"))
+            return
+        }
+        var part = Number(m[2]), n = Number(m[3])
+        if (m[1] !== _qrId || n !== _qrTotal) { _qrId = m[1]; _qrTotal = n; _qrParts = {} }
+        _qrParts[part] = m[4]
+        var have = Object.keys(_qrParts).length
+        if (have < n) {
+            _qrSay(qsTr("%1 of %2 codes read").arg(have).arg(n))   // QField's reader shows one short line
+            return
+        }
+        var text = ""
+        for (var k = 1; k <= n; k++) text += _qrParts[k] || ""
+        var res = _qrToGeoJson(text)
+        if (!res) {
+            _qrSay(qsTr("unreadable — scan again"))
+            _qrId = ""; _qrTotal = 0; _qrParts = {}
+            return
+        }
+        _qrFinish(res)
+    }
+
+    // The scanned transfer → GeoJSON text for the Content tab.
+    function _qrToGeoJson(text) {
+        var o = null
+        try { o = JSON.parse(text) } catch (e) { return null }
+        if (!o || o.t !== "GPXA" || !Array.isArray(o.f)) return null
+        var keys = Array.isArray(o.k) ? o.k : []
+        var feats = []
+        for (var i = 0; i < o.f.length; i++) {
+            var e = o.f[i] || []
+            var geom = null
+            if (e[0] === "P") {
+                var pts = _polyDecode(String(e[1] || ""), 1e6)
+                if (pts.length === 1)     geom = { type: "Point", coordinates: pts[0] }
+                else if (pts.length > 1)  geom = { type: "MultiPoint", coordinates: pts }
+            } else if (e[0] === "L") {
+                var lines = String(e[1] || "").split(" ")
+                                .map(function(s) { return _polyDecode(s, 1e5) })
+                                .filter(function(l) { return l.length >= 2 })
+                if (lines.length === 1)     geom = { type: "LineString", coordinates: lines[0] }
+                else if (lines.length > 1)  geom = { type: "MultiLineString", coordinates: lines }
+            }
+            if (!geom) continue
+            var vals = Array.isArray(e[2]) ? e[2] : []
+            var props = {}
+            for (var k = 0; k < keys.length; k++) {
+                if (vals[k] !== null && vals[k] !== undefined) props[keys[k]] = vals[k]
+            }
+            feats.push({ type: "Feature", geometry: geom, properties: props })
+        }
+        if (feats.length === 0) return null
+        var name = String(o.n || "")
+        // One feature per line keeps the Content tab quick to lay out.
+        return { text: '{"type":"FeatureCollection","features":[\n'
+                       + feats.map(function(f) { return JSON.stringify(f) }).join(",\n") + '\n]}\n',
+                 label: qsTr("QR code: %1 feature(s) from %2").arg(feats.length).arg(name || "?"),
+                 name: name }
+    }
+
+    // A single code with plain data: GPX/KML/GeoJSON/CSV text, or a geo: location.
+    function _qrPlainData(s) {
+        var t = String(s).trim()
+        var g = t.match(/^geo:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i)
+        if (g) {
+            var lat = Number(g[1]), lon = Number(g[2])
+            var q = t.match(/[?&]q=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:\(([^)]*)\))?/i)
+            if (q && lat === 0 && lon === 0) { lat = Number(q[1]); lon = Number(q[2]) }
+            var label = qsTr("QR location")
+            if (q && q[3]) { try { label = decodeURIComponent(q[3].replace(/\+/g, " ")) } catch (e) { label = q[3] } }
+            var fc = { type: "FeatureCollection", features: [{ type: "Feature",
+                       geometry: { type: "Point", coordinates: [lon, lat] }, properties: { name: label } }] }
+            return { text: JSON.stringify(fc), label: qsTr("QR code: %1").arg(label), name: "" }
+        }
+        var c = t.charAt(0)
+        if (c === "<" || c === "{" || c === "[" || looksLikeCsv(t))
+            return { text: t, label: qsTr("QR code: text"), name: "" }
+        return null
+    }
+
+    function _qrFinish(res) {
+        _qrDone = true
+        _qrScanning = false
+        try { _codeReader.close() } catch (e) {}
+        gpxTextArea.text = res.text
+        _importedFileName   = res.name || ""
+        _importedFolderName = ""
+        _loadPastedText(res.label, qsTr("QR code"))
+        _keepClipboardText(gpxTextArea.text, res.label)
+    }
+
+    function _qrReaderClosed() {
+        if (!_qrScanning) return
+        _qrScanning = false
+        if (_qrTotal > 0 && !_qrDone)
+            mainWindow.displayToast(qsTr("QR scan stopped: %1 of %2 codes read").arg(Object.keys(_qrParts).length).arg(_qrTotal))
     }
     // Escape characters that are illegal inside XML text content.
     // Prevents malformed GPX when feature attributes contain < > & " '

@@ -12,11 +12,13 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **Multiple formats, auto-detected** — GPX (`.gpx`), KML (`.kml`), GeoJSON (`.geojson`/`.json`) and CSV (`.csv`) are read as text; KMZ (`.kmz`), GeoPackage (`.gpkg`), Shapefile (`.shp`), MapInfo (`.tab`) and zipped Shapefile/MapInfo (`.zip`) are read with GDAL (QField 4.0+). The format is detected automatically from the file extension (or from the content, for pasted/typed text) — no extra step required
 - **CSV** — points from latitude/longitude columns (WGS 84; also `lat`/`lon`/`lng`, or `x`/`y`, plus an optional `elevation`/`ele`/`alt` column) or points and lines from a WKT column (`wkt`, `geometry`, `geom`…). Comma, semicolon, tab or `|` separated, quoted cells and decimal commas (`53,27`) are all handled
 - **GeoPackage, KMZ, Shapefile, MapInfo** — every layer in the file is read and converted to GeoJSON in WGS 84, which is what the **Content** tab then shows; Field Map, Show on map and Import work exactly as for a GeoJSON file. A Shapefile or MapInfo file is really several files (`.shp` + `.shx` + `.dbf` + `.prj`…), so to pick one with **Browse… → Device folders…** zip the parts together (at the top level of the zip) and pick the `.zip`; from **Browse… → Project folder…** the `.shp`/`.tab` can be picked directly. Polygons are skipped (with a count), as only point and line layers can be import targets
-- **One Browse… button** with three sources:
+- **One Browse… button** with these sources:
   - **Project folder…** — every supported file in the project folder and its sub-folders, found automatically
   - **Device folders…** — the system file picker, so files can come from anywhere on the device (on Android: Downloads, SD card, Google Drive and other providers). QField only lets plugins read files inside the project folder, so the picked file is copied into a hidden `.gpx_appender_tmp` folder in the project, read, and then deleted (a copy is kept for the recent list — see below). Files with an unexpected extension (e.g. `track.xml`) are recognised from their content
+  - **Received via Quick Share…** (Android) — the same file picker, for a file another phone sent with Quick Share (it lands in Download)
   - **Clipboard** — raw GPX/KML XML, GeoJSON or CSV text
-- **Recent sources** — the last 5 files or clipboard texts loaded in the project are listed at the top of the **Browse…** menu, so the same one can be loaded again in one tap. Files picked with **Device folders…** and pasted text are kept as copies in a hidden `.gpx_appender_recent` folder in the project (files up to 20 MB); **Clear recent list** at the bottom of the menu forgets them and deletes the copies
+  - **Scan QR code…** — QField's code reader, to take features from QR codes shown by GPX Appender on another phone (no signal needed — see Export). A single code holding GPX/KML/GeoJSON/CSV text or a `geo:` location is loaded too
+- **Recent sources** — the last 5 files, clipboard texts or QR transfers loaded in the project are listed at the top of the **Browse…** menu, so the same one can be loaded again in one tap. Files picked with **Device folders…**, pasted text and scanned features are kept as copies in a hidden `.gpx_appender_recent` folder in the project (files up to 20 MB); **Clear recent list** at the bottom of the menu forgets them and deletes the copies
 - **Separate point and line destinations** — a file with both waypoints and tracks imports in one go: pick a layer under **Points →** and another under **Lines →**, or "(don't import)" to skip that kind. Only editable layers of the matching type are offered, and only the rows for what the file contains are shown:
   - Points (GPX `<wpt>`, KML `<Point>`, GeoJSON `Point`/`MultiPoint`) → the point destination; GPX track/route vertices are never turned into points
   - Lines (GPX `<trkseg>`/`<rte>`, KML `<LineString>`, GeoJSON `LineString`/`MultiLineString`) → the line destination
@@ -52,6 +54,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **Label field** — pick which layer field is used as the checklist label; `(auto)` shows the feature names QField shows (the layer's display expression), or a name-like field when that is only an ID code
 - **Always saved to the project folder** — type a filename and the file is written to `<project>/GPX/` (GPX), `<project>/KML/` (KML, KMZ), `<project>/Exports/` (CSV, GeoPackage, Shapefile, MapInfo) or the project folder itself (GeoJSON); the folder is created if needed
 - **Share or save elsewhere** — on Android, **Share…** hands the file to another app (WhatsApp, email, Google Drive, Quick Share…) and **Save to folder…** copies it to a folder you pick on the device, such as a folder inside Downloads or on an SD card; on desktop, **Copy to folder…** does the same. A Shapefile or MapInfo export is several files: **Share…** sends them together as one `.zip`, and **Save to folder…** copies them all
+- **Send without signal** — **Quick Share…** (Android) saves the file and opens the share sheet to send it to a nearby Android phone over Bluetooth/Wi-Fi Direct; **QR code…** shows a few point or line features as QR codes (up to 10, cycling on screen) for another phone running GPX Appender to scan — no file and no network. If the selection is too big for QR codes, it says how many codes it would need and how many of the features fit
 - **Elevation (Z)** — written as `<ele>` (GPX), the 3rd coordinate value (KML/GeoJSON) for both points and lines
 - **Full attribute export** — KML writes every non-empty field as `<ExtendedData><Data>`; GeoJSON writes the full attribute table to `properties`; CSV, KMZ, GeoPackage, Shapefile and MapInfo carry every field (Shapefile cuts field names to 10 characters)
 - **XML/JSON-safe output** — attribute values containing `< > & "` (XML) are properly escaped, and GeoJSON is emitted via `JSON.stringify`
@@ -81,11 +84,11 @@ The dialog opens on the **File** tab. Three tabs organise the workflow:
 
 | Tab | Purpose |
 |---|---|
-| **File** | **Browse…** to load a file from the project folder or the device, or text from the clipboard |
+| **File** | **Browse…** to load a file from the project folder or the device, text from the clipboard, or features from QR codes |
 | **Content** | (Once a file or clipboard text is loaded, like **Field Map**.) View / edit the raw file content (GPX/KML XML, GeoJSON or CSV text; GeoPackage, KMZ, Shapefile and MapInfo files are shown converted to GeoJSON); scroll to check what was loaded |
 | **Field Map** | Assign a source field to each field of the point and line destination layers (one section per destination); auto-populated from field names |
 
-1. On the **File** tab, tap **Browse…** and choose a recent source, **Project folder…** (then the file), **Device folders…** or **Clipboard** — the format is detected automatically
+1. On the **File** tab, tap **Browse…** and choose a recent source, **Project folder…** (then the file), **Device folders…**, **Received via Quick Share…**, **Clipboard** or **Scan QR code…** — the format is detected automatically
 2. Under **Destination layers**, pick a layer for **Points →** and/or **Lines →** — only the kinds the file contains are shown; choose "(don't import)" to skip one
 3. Review the **Field Map** tab and adjust any mappings. Give every required (NOT NULL) field a source, or the layer will refuse the features
 4. Tap **Import now** (always visible below the tabs; the green **Import** at the top only switches between Import and Export mode) — the status shows how many points and lines went into each layer
@@ -137,6 +140,8 @@ Tap **Export** at the top of the dialog.
    - **Share…** (Android) — opens the Android share sheet so you can send the file with WhatsApp, email, Drive, etc. (Shapefile and MapInfo go as one `.zip`)
    - **Save to folder…** (Android) — opens the Android folder picker and puts a copy in the folder you choose. Android does not allow apps to use the top level of Download (or of internal storage), so choose or create a folder inside it, e.g. `Download/GPX`. Android then asks you to **Allow** access to that folder.
    - **Copy to folder…** (desktop) — asks for a folder and puts a copy there
+   - **Quick Share…** (Android) — opens the share sheet like **Share…**; choose **Quick Share** there to send the file to a nearby Android phone, which works without mobile signal or Wi-Fi (see below)
+   - **QR code…** — doesn't write a file: shows the ticked features as QR codes for another phone to scan (see below)
 
    If you open the share sheet or folder picker by mistake, press Back. The file stays in the project folder.
 
@@ -147,6 +152,18 @@ To export several features to one file, select them in QField's feature list (�
 To export a whole layer, open the layer list (the ☰ button), long-press (or double-tap) the layer and tap **Export Layer…** in the panel that opens, below **Setup tracking**. The export options open showing the layer and its feature count, with the file name set to the layer name. **Close** returns to the layer panel. The button is shown for point and line layers (polygon layers too on QField 4.2+), not for groups, raster layers or the symbol entries under a layer.
 
 QField has no official way for plugins to add to these menus or the layer panel, so if a QField update changes them the entries may not appear; everything else keeps working.
+
+#### Sending features with no signal
+
+**Quick Share** (Android to Android, any amount of data): on the sending phone, export with **Quick Share…** and pick **Quick Share** in the share sheet, then the receiving phone (it must be visible to nearby devices — swipe down → Quick Share). On the receiving phone, accept the file; Android saves it in **Download**. Then in GPX Appender on that phone: **Browse… → Received via Quick Share…** and pick the file (it is usually at the top of **Recent** in the picker).
+
+**QR codes** (a few features, any two phones with QField and GPX Appender):
+
+1. On the sending phone, tick the features (or use **Export Feature…** / **Export Selected Feature(s)…**), go on to the export options and tap **QR code…**. Point and line layers only.
+2. The codes appear one at a time; with more than one they change every 2 seconds (**Pause**, **Previous** and **Next** step through them by hand). Turn the screen brightness up.
+3. On the receiving phone: **Browse… → Scan QR code…** and hold the camera on the sending screen. The reader's text line counts the codes read (`GPX Appender: 2 of 4 codes read`); they can be read in any order. When all are read the reader closes and the features load on the **Content** tab as GeoJSON — then set the destination layers and **Import now** as usual.
+
+A transfer holds up to 10 codes of about 460 characters — roughly 25–30 points with a dozen fields, fewer with long text, or a track of several hundred vertices. When the selection is too big, the export options say so, e.g. *"these 45 features would need about 15 codes, and up to 10 can be shown. About 27 of them fit"*; untick some or use Quick Share. Fields that are empty in every sent feature are left out.
 
 ### Settings
 
@@ -229,6 +246,8 @@ For the **line** destination, the GPX sources are the track's or route's own `na
 - CSV coordinates are read as WGS 84 latitude/longitude; projected `x`/`y` columns aren't converted, and rows outside ±90/±180 are skipped
 - A zipped Shapefile/MapInfo must have its files at the top level of the zip, not inside a folder
 - Android does not let apps save to the top level of Download or internal storage, so **Save to folder…** needs a sub-folder (e.g. `Download/GPX`)
+- QR codes carry points and lines only, without elevation; coordinates are rounded to about 0.1 m (points) and 1 m (lines), and multi-part features arrive as `MultiPoint`/`MultiLineString` (imported as separate features)
+- QField can't launch Quick Share directly, so **Quick Share…** opens the share sheet with a reminder to pick it
 
 ---
 
