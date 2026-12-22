@@ -173,9 +173,11 @@ Item {
     }
 
     // Browse… → Received via Quick Share… (Android): Quick Share saves
-    // received files in Download; the picker usually lists them under Recent.
+    // received files in Download/Quick Share (older phones: Download); the
+    // picker usually lists them under Recent too. QField's picker can't be
+    // told which folder to open in.
     function browseQuickShare() {
-        statusLabel.text = qsTr("Quick Share saves received files in Download — pick the file there (it's usually at the top of Recent).")
+        statusLabel.text = qsTr("Quick Share saves received files in Download › Quick Share (on older phones, in Download itself). They're usually at the top of Recent in the picker too.")
         browseOtherFile()
     }
 
@@ -3590,7 +3592,7 @@ Item {
             }
             if (_exportAction === "quickshare") {
                 platformUtilities.sendDatasetTo(path)
-                exportStatusLabel.text += "\n" + qsTr("In the share sheet, choose Quick Share — it works without signal. On the other phone, accept the file (it goes to Download), then in GPX Appender: Browse… → Received via Quick Share….")
+                exportStatusLabel.text += "\n" + qsTr("In the share sheet, choose Quick Share — it works without signal. On the other phone, accept the file (it goes to Download › Quick Share), then in GPX Appender: Browse… → Received via Quick Share….")
                 return
             }
         } catch (e) {

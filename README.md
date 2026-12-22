@@ -15,7 +15,7 @@ A [QField](https://qfield.org) plugin for importing GPX, KML/KMZ, GeoJSON, CSV, 
 - **One Browse… button** with these sources:
   - **Project folder…** — every supported file in the project folder and its sub-folders, found automatically
   - **Device folders…** — the system file picker, so files can come from anywhere on the device (on Android: Downloads, SD card, Google Drive and other providers). QField only lets plugins read files inside the project folder, so the picked file is copied into a hidden `.gpx_appender_tmp` folder in the project, read, and then deleted (a copy is kept for the recent list — see below). Files with an unexpected extension (e.g. `track.xml`) are recognised from their content
-  - **Received via Quick Share…** (Android) — the same file picker, for a file another phone sent with Quick Share (it lands in Download)
+  - **Received via Quick Share…** (Android) — the same file picker, for a file another phone sent with Quick Share (it lands in `Download/Quick Share`, or `Download` on older phones)
   - **Clipboard** — raw GPX/KML XML, GeoJSON or CSV text
   - **Scan QR code…** — QField's code reader, to take features from QR codes shown by GPX Appender on another phone (no signal needed — see Export). A single code holding GPX/KML/GeoJSON/CSV text or a `geo:` location is loaded too
 - **Recent sources** — the last 5 files, clipboard texts or QR transfers loaded in the project are listed at the top of the **Browse…** menu, so the same one can be loaded again in one tap. Files picked with **Device folders…**, pasted text and scanned features are kept as copies in a hidden `.gpx_appender_recent` folder in the project (files up to 20 MB); **Clear recent list** at the bottom of the menu forgets them and deletes the copies
@@ -155,7 +155,7 @@ QField has no official way for plugins to add to these menus or the layer panel,
 
 #### Sending features with no signal
 
-**Quick Share** (Android to Android, any amount of data): on the sending phone, export with **Quick Share…** and pick **Quick Share** in the share sheet, then the receiving phone (it must be visible to nearby devices — swipe down → Quick Share). On the receiving phone, accept the file; Android saves it in **Download**. Then in GPX Appender on that phone: **Browse… → Received via Quick Share…** and pick the file (it is usually at the top of **Recent** in the picker).
+**Quick Share** (Android to Android, any amount of data): on the sending phone, export with **Quick Share…** and pick **Quick Share** in the share sheet, then the receiving phone (it must be visible to nearby devices — swipe down → Quick Share). On the receiving phone, accept the file; Android saves it in the **Quick Share** folder inside **Download** (older phones: in **Download** itself). Then in GPX Appender on that phone: **Browse… → Received via Quick Share…**, open **Download → Quick Share** and pick the file (it is usually at the top of **Recent** in the picker too).
 
 **QR codes** (a few features, any two phones with QField and GPX Appender):
 
