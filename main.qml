@@ -1094,7 +1094,7 @@ Item {
     Dialog {
         id: gpxDialog
         parent: mainWindow.contentItem
-        title: qsTr("GPX Appender v0.5.2")
+        title: qsTr("GPX Appender v0.6.0")
         standardButtons: Dialog.Close
         closePolicy: Popup.CloseOnEscape
 
